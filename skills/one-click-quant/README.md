@@ -19,7 +19,7 @@
 | [01-env-docker.md](references/01-env-docker.md) | 环境；Python：量化 ≥3.10 vs 打分脚本 |
 | [02-model-prep.md](references/02-model-prep.md) | 权重取证、建 mini、反量化 |
 | [03-quant-runbook.md](references/03-quant-runbook.md) | 确认后的命令（不另行规定首选方案优先级） |
-| [04-verify-eval.md](references/04-verify-eval.md) | 产物契约 / dtype / PPL；ΔPPL / ΔNLL |
+| [04-verify-eval.md](references/04-verify-eval.md) | 产物契约 / dtype / **覆盖呈现（§2.1）** / PPL；ΔPPL / ΔNLL |
 | [05-precision-debug.md](references/05-precision-debug.md) | 精度排查（回退表=经验，须 analysis） |
 | [06-method-model-map.md](references/06-method-model-map.md) | 强制打分展示 + scheme 语义 + 导航快照 |
 | [07-match-score-rubric.md](references/07-match-score-rubric.md) | 打分开发文档（数字在 `score_rubric.yaml`） |
@@ -46,6 +46,7 @@
 |------|------|
 | [scripts/check_recipe.py](scripts/check_recipe.py) | 校验 preprocess recipe |
 | [scripts/check_artifact.py](scripts/check_artifact.py) | 校验量化产物契约 |
+| [scripts/report_quant_coverage.py](scripts/report_quant_coverage.py) | 对比源/产物：默认角色汇总；可选全量明细（`04` §2.1；不并入 `check_artifact`） |
 | [scripts/report_ppl_delta.py](scripts/report_ppl_delta.py) | 由 PPL_b / PPL_q 打印 ΔPPL / ΔNLL；标注是否 ΔNLL < 0.1 |
 | [scripts/plan_to_scheme.py](scripts/plan_to_scheme.py) | AutoQuantize plan → `autoquantize_scheme.json`（见 `22` §6） |
 | [scripts/score_quant_methods.py](scripts/score_quant_methods.py) | 读 `score_rubric.yaml` 计算匹配度，输出优劣表 |

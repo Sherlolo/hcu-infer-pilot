@@ -234,6 +234,7 @@ python3 ./skills/scripts/score_quant_methods.py --model <HF目录> [--target aut
 1. 只改文档指定扩展点；preprocess 先 `check_recipe.py`
 2. 执行：`01` → `02` → `03`；MoE 见 `13`；链路升级见 F1/F2
 3. 契约：量化用 `check_artifact.py`；preprocess 浮点按 `10`
+3.1. **覆盖呈现**：`04` §2.1 — 向客户贴角色汇总（全量明细按需）；**不**经 `score_quant_methods`，**不**并入 `check_artifact`
 4. 精度：默认必须完成 `04` §3.2 才可报量化交付（用户明确跳过除外，见 `SKILL`）；**ΔNLL ≥ 0.1 不得报精度合格**，继续 F 升级或 `05`
 
 ---
@@ -248,6 +249,6 @@ python3 ./skills/scripts/score_quant_methods.py --model <HF目录> [--target aut
 | `02`/`03` | 确认后的准备与命令（不另行规定首选方案优先级） |
 | `10` | preprocess + transform 可开条件 |
 | `11`/`13` | scheme 扩展；**MoE W4A8 术语唯一正文** |
-| `04`/`05` | 契约、ΔNLL；精度排查（回退表=经验） |
+| `04`/`05` | 契约、dtype、**覆盖呈现（§2.1）**、ΔNLL；精度排查（回退表=经验） |
 | `20`/`22` | `--analysis` / AutoQuantize |
 | `SKILL` | 仓库级硬门禁 / 红线 / 通过标准 |
