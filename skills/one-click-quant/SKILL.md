@@ -4,12 +4,12 @@ description: >-
   one-click-quant 仓库的一键量化使用指南，覆盖量化历史适配判定、Dense/MoE/超大模型链路、
   已适配方案菜单、客户自提评估、未适配推荐、llmc/examples/MoE-Quant 三类路径、
   模型准备、量化执行、preprocess（QuaRot/AWQ/Smooth 可开条件）、scheme 扩展、
-  HumanEval 验收（pass@1 掉点不超过 2 个百分点）、精度调优排查。
+  量化覆盖汇总、HumanEval 验收（pass@1 掉点不超过 2 个百分点）、精度调优排查。
   当涉及 one-click-quant、新模型、未适配模型、已适配模型、量化方案推荐、客户自定义方案评估、
   模型量化方法推荐、method-model-map、preprocess 是否需要、main.py、llmc、examples、MoE-Quant、
   slimquant、--scheme、--alg、model_free_ptq、preprocess recipe、adapter、quant_templates.yaml、
   pack_quantized、build_mini、model_xray、torch_infer、check_artifact、check_recipe、
-  report_humaneval_delta、report_ppl_delta、mixed_precision、PPL/lm_eval、ΔPPL、ΔNLL、auto_quantize、autoquantize_plan、
+  report_quant_coverage、report_humaneval_delta、report_ppl_delta、mixed_precision、PPL/lm_eval、ΔPPL、ΔNLL、auto_quantize、autoquantize_plan、
   effective-bits、ModelOpt、HIP_VISIBLE_DEVICES / CUDA_VISIBLE_DEVICES 或精度调优时使用。
 ---
 
@@ -32,7 +32,7 @@ description: >-
 1. [01-env-docker.md](references/01-env-docker.md) — 环境 / 镜像 / 依赖
 2. [02-model-prep.md](references/02-model-prep.md) — 权重取证 / mini / 解包
 3. [03-quant-runbook.md](references/03-quant-runbook.md) — scheme / alg
-4. [04-verify-eval.md](references/04-verify-eval.md) — 契约 / dtype / HumanEval
+4. [04-verify-eval.md](references/04-verify-eval.md) — 契约 / dtype / 覆盖呈现 / HumanEval
 5. [05-precision-debug.md](references/05-precision-debug.md) — 精度排查（工具见 `20`）
 6. [06-method-model-map.md](references/06-method-model-map.md) — **模型 → 方法对照 + 匹配度列表**
 7. [07-match-score-rubric.md](references/07-match-score-rubric.md) — **匹配度打分规则**（`score_rubric.yaml`）
@@ -57,6 +57,7 @@ description: >-
 | 可执行命令与 scheme/alg 选择 | 集群调度、HF 账号、模型下载 |
 | preprocess / MoE-Quant / scheme 扩展点 | 评测平台、推理服务运维 |
 | 产物契约和 HumanEval 验收（相对 BF16 基线掉点 ≤ 2 个百分点，见 `04`） | 「可行方案」≠ 自动精度合格 |
+| 量化覆盖汇总（角色表及按需明细，见 `04` §2.1） | 匹配评分阶段的权重覆盖预测 |
 | AutoQuantize 计划生成 → `plan_to_scheme.py` → 按 `autoquantize_scheme.json` 量化（`22`） | 把 plan / Top-10 当已量化产物；跳过 scheme 转换；未注册 EP 却开 `--parallel ep` |
 | 三类路径：llmc / examples / MoE-Quant；Dense·MoE·超大链路（`00`/`03`） | SlimQuant；超大走 llmc；Dense 超大强制量化 |
 
@@ -95,6 +96,8 @@ description: >-
 - [ ] 模型路径和配置有效，具备可比浮点基线、HumanEval 题库、评测后端和隔离评分环境。已有入口可执行。新入口先实现并通过冒烟，再全量运行。
 - [ ] 产物盘空间充足（约源权重规模）
 
+- [ ] 量化报告已包含 `04` §2.1 的角色级覆盖汇总。按需提供全量明细路径。
+
 ## 通过 / 失败
 
 - **达标**。最终产物校验通过，并且 `04` §3.2 的实测 **HumanEval pass@1 掉点 ≤ 2 个百分点**。
@@ -109,6 +112,7 @@ description: >-
 ```bash
 python3 ./skills/scripts/check_recipe.py preprocess/recipes/<recipe>   # ls 该目录选真实文件
 python3 ./skills/scripts/check_artifact.py <产物目录> --expect-quant-method <期望值>
+python3 "$QUANT_SKILL/scripts/report_quant_coverage.py" --src "$SOURCE_MODEL" --artifact "$QUANT_MODEL"
 python3 tools/model_xray.py --input_dir <模型目录> --output_dir <输出目录>   # 必须显式 --output_dir
 python3 "$QUANT_SKILL/scripts/report_humaneval_delta.py" --baseline-results "$BF16_JUDGMENTS" --quant-results "$QUANT_JUDGMENTS"
 python3 ./skills/scripts/plan_to_scheme.py --plan <autoquantize_plan.json> --out <autoquantize_scheme.json>
@@ -116,3 +120,4 @@ python3 ./skills/scripts/score_quant_methods.py --model <HF目录> --quant-root 
 ```
 `model_xray` 无非零退出码语义，读其 JSON。`<期望值>` 对照 `04` §1.1（多为 `compressed-tensors`）。AutoQuantize 每次跑完须生成 scheme（`22` §6）。
 `score_quant_methods`：工程匹配度；改分见 `07`；推荐阶段按 `06` 展示。
+`report_quant_coverage` 在产物校验后运行（`04` §2.1），默认按角色汇总和按需导出全量明细。

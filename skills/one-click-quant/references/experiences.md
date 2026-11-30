@@ -25,3 +25,4 @@
 | E-15 | build_mini 残留配置 | mini 交付 | 多数脚本不 `pop("compression_config")`，交付前须删或按 `10` 验收 | 代码实证 | 已回归 |
 | E-16 | model_xray 副作用 | 取证 | 必须显式 `--output_dir`；无非零退出码。见 `02`/`SKILL` | 代码实证 | 已回归 |
 | E-17 | W4A8 历史入口 | 有 MoE-Quant 量化历史时 | 查 `ls utils/MoE-Quant/tests/run_*w4a8*.sh`；特例以 adapter `validate_*` 为准。见 `13` §3.3 | 代码实证 | 已回归 |
+| E-18 | 覆盖汇总仍 BF16 | 读 `04` §2.1 角色表 | 「某角色仍为 BF16」≠ 量化失败：常见于默认 ignore（`visual.*` / `lm_head` / `embed_tokens` 等）。覆盖呈现 ≠ ΔNLL 合格 | 用户反馈 | 待验证 |

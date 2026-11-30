@@ -238,7 +238,8 @@ python3 <Pilot量化Skill>/scripts/score_quant_methods.py --model <HF目录> --q
 1. 扩展任务在基于实际执行版本的可写任务分支或 checkout 实施。按需修改 `one-click-quant` 的 recipe、模板、转换脚本、MoE-Quant adapter、registry 或运行入口。模型差异优先放进扩展点。涉及共享代码时，限定到该缺口并验证已有路径。preprocess 先运行 `check_recipe.py`。
 2. 新入口先用代表性层或同结构 mini 冒烟，确认加载、模块命中、校准（如需要）、量化位宽与粒度、保留层和打包。目标范围包含不同层布局时，覆盖相关布局。冒烟通过后按 `01` → `02` → `03` 全量运行，MoE-Quant 按 `13` 完成 quant 和 pack。
 3. 对最终候选执行 `check_artifact.py`，再对照请求检查目标模块、量化权重的 dtype 和布局、scale 形状、保留层及配置。记录模型版本、实际代码版本、配方入口和可复跑命令。
-4. 按 `04` §3.2 完成同口径浮点基线对比。产物校验通过且 **HumanEval pass@1 掉点 ≤ 2 个百分点** 才交付达标权重。超线按 F 或 `05` 处理并复测。评测受阻时保留候选和阻塞原因，状态为待验证。
+4. 按 `04` §2.1 生成角色级量化覆盖汇总并纳入报告。逐权重明细按需导出。
+5. 按 `04` §3.2 完成同口径浮点基线对比。产物校验通过且 **HumanEval pass@1 掉点 ≤ 2 个百分点** 才交付达标权重。超线按 F 或 `05` 处理并复测。评测受阻时保留候选和阻塞原因，状态为待验证。
 
 ---
 
@@ -252,6 +253,6 @@ python3 <Pilot量化Skill>/scripts/score_quant_methods.py --model <HF目录> --q
 | `02`/`03` | 确认后的准备与命令（不另行规定首选方案优先级） |
 | `10` | preprocess + transform 可开条件 |
 | `11`/`13` | scheme 扩展；**MoE W4A8 术语唯一正文** |
-| `04`/`05` | 产物契约、HumanEval 验收、精度排查 |
+| `04`/`05` | 产物契约、覆盖呈现（§2.1）、HumanEval 验收、精度排查 |
 | `20`/`22` | `--analysis` / AutoQuantize |
 | `SKILL` | 仓库级硬门禁 / 红线 / 通过标准 |

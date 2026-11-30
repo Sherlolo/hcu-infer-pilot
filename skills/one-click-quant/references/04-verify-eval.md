@@ -1,6 +1,6 @@
 # 阶段4 产物校验与评测
 
-> 顺序为**产物契约 → 张量 dtype → HumanEval 验收**。产物校验通过后做评测。
+> 顺序为**产物契约 → 张量 dtype → 量化覆盖呈现（§2.1）→ HumanEval 验收**。产物校验通过后做评测。
 > 验收要求为相对 BF16 基线的 HumanEval `pass@1` 掉点 **≤ 2 个百分点**（§3.2）。定位掉点用 `--analysis`（`20` / `05`）。
 
 ## 1. 产物契约（目录级）
@@ -130,6 +130,49 @@ python3 tools/model_xray.py --input_dir <产物目录> --output_dir <xray输出�
 
 判据不一致 → 回阶段3 查 ignore 列表与 `targets`，不要在错的产物上做评测。
 
+### 2.1 量化覆盖呈现（客户可见，非门禁）
+
+> **时机**：量化产物已写出，且 `check_artifact`（§1）已通过之后。
+> **目的**：让客户知道**哪些权重做了量化**，以及原精度 / 实际精度。
+> **边界**：不属于 `score_quant_methods`（匹配度不出覆盖表）；**不并入** `check_artifact`（契约脚本保持精简，覆盖另脚本）。
+> **不适用**：`--alg preprocess` 浮点产物（无量化结果，见 `10`）。
+
+两层输出：
+
+1. **默认（贴给客户）**：按角色/模块汇总表
+   角色示例：`attn` / `mlp` / `visual` / `lm_head` / `embed` / `norm` / `other`
+   列：角色、张量数、原 dtype（多数票）、实际 dtype/精度、是否仍浮点、是否命中 ignore
+2. **按需**：全量明细 CSV/JSON（逐 weight 名），仅排查/对账时导出；**不当**默认主视图
+
+```bash
+python3 "$QUANT_SKILL/scripts/report_quant_coverage.py" \
+  --src "$SOURCE_MODEL" --artifact "$QUANT_MODEL"
+```
+
+- 不加 `--detail`：只打角色汇总（stdout / Markdown 表；**仅计 `*.weight`**，避免 bias 等干扰「仍浮点」）
+- 加 `--detail`：额外写出全量明细（含 bias 等）；路径告知客户即可，勿把上千行贴进主报告
+- 同源模块若并存 `weight` 与 `weight_packed`：以 packed / 量化 dtype 为准（避免残留 BF16 误报）
+- 脚本约定：只读 safetensors header，不加载权重；退出码 0 = 跑通（覆盖异常用 WARN 行，**不**替代 `check_artifact` 门禁）
+
+Agent 纪律：
+
+- 向客户默认只贴**角色汇总表**；全量明细仅在客户明确要求「逐层对账」时给文件路径
+- **覆盖呈现 ≠ 精度合格**；按 §3.2 判定 HumanEval pass@1 掉点
+- 「某角色仍为 BF16」常见于默认 ignore（如 `visual.*` / `lm_head` / `embed_tokens`），不等于量化失败（见 `experiences` E-18）
+
+汇总表示例（可原样贴给客户）：
+
+```text
+# 量化覆盖汇总（角色级）
+| 角色 | 张量数 | 原 dtype | 实际精度 | 仍浮点? | ignore? |
+|------|--------|----------|----------|---------|---------|
+| attn | … | BF16 | INT8 / … | no/partial | … |
+| mlp | … | … | … | … | … |
+| visual | … | BF16 | BF16 | yes | yes（常见） |
+| lm_head | … | BF16 | BF16 | yes | yes（常见） |
+| embed | … | … | … | … | … |
+```
+
 ## 3. 量化推理与精度验收
 
 ### 3.1 回退路径：`utils/torch_infer.py`
@@ -171,7 +214,7 @@ python3 "$QUANT_SKILL/scripts/report_humaneval_delta.py" \
   --baseline-results "$BF16_JUDGMENTS" --quant-results "$QUANT_JUDGMENTS"
 ```
 
-退出码 0 表示通过精度门槛，1 表示掉点超线，2 表示缺失题目或输入无效。超线按 `00` F 或 `05` 定位并用同口径复测。题库、后端或隔离判分受阻时标为待验证。报告保留生成设定、逐题结果、超时、数据版本及对应的产物路径。
+退出码 0 表示通过精度门槛，1 表示掉点超线，2 表示缺失题目或输入无效。超线按 `00` F 或 `05` 定位并用同口径复测。题库、后端或隔离判分受阻时标为待验证。报告保留量化覆盖角色汇总、生成设定、逐题结果、超时、数据版本及对应的产物路径。
 
 ### 3.3 WikiText PPL 诊断
 
