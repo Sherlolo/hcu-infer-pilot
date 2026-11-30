@@ -1,7 +1,7 @@
 # 阶段4 产物校验与评测
 
 > **权威来源**：仓库根 `README.md`「PPL评估」、`utils/lm_eval.py`、`utils/torch_infer.py`。
-> 顺序：**先产物契约 → 再张量 dtype → 再 PPL（ΔNLL）**。前一步不过不要往下走。
+> 顺序：**先产物契约 → 再张量 dtype → 再量化覆盖呈现（§2.1）→ 再 PPL（ΔNLL）**。前一步不过不要往下走。
 > 精度是否合格只看 **ΔNLL < 0.1**（§3.2）。定位掉点用 `--analysis`（`20` / `05`），不把 `examples/*-MSE.py` 当精度门禁或定位主手段。
 
 ## 1. 产物契约（目录级）
@@ -131,6 +131,49 @@ python3 tools/model_xray.py --input_dir <产物目录> --output_dir <xray输出�
 
 判据不一致 → 回阶段3 查 ignore 列表与 `targets`，不要在错的产物上做评测。
 
+### 2.1 量化覆盖呈现（客户可见，非门禁）
+
+> **时机**：量化产物已写出，且 `check_artifact`（§1）已通过之后。  
+> **目的**：让客户知道**哪些权重做了量化**，以及原精度 / 实际精度。  
+> **边界**：不属于 `score_quant_methods`（匹配度不出覆盖表）；**不并入** `check_artifact`（契约脚本保持精简，覆盖另脚本）。  
+> **不适用**：`--alg preprocess` 浮点产物（无量化结果，见 `10`）。
+
+两层输出：
+
+1. **默认（贴给客户）**：按角色/模块汇总表  
+   角色示例：`attn` / `mlp` / `visual` / `lm_head` / `embed` / `norm` / `other`  
+   列：角色、张量数、原 dtype（多数票）、实际 dtype/精度、是否仍浮点、是否命中 ignore  
+2. **按需**：全量明细 CSV/JSON（逐 weight 名），仅排查/对账时导出；**不当**默认主视图
+
+```bash
+python3 ./skills/scripts/report_quant_coverage.py \
+  --src <源模型目录> --artifact <产物目录> [--detail out.csv|out.json]
+```
+
+- 不加 `--detail`：只打角色汇总（stdout / Markdown 表；**仅计 `*.weight`**，避免 bias 等干扰「仍浮点」）
+- 加 `--detail`：额外写出全量明细（含 bias 等）；路径告知客户即可，勿把上千行贴进主报告
+- 同源模块若并存 `weight` 与 `weight_packed`：以 packed / 量化 dtype 为准（避免残留 BF16 误报）
+- 脚本约定：只读 safetensors header，不加载权重；退出码 0 = 跑通（覆盖异常用 WARN 行，**不**替代 `check_artifact` 门禁）
+
+Agent 纪律：
+
+- 向客户默认只贴**角色汇总表**；全量明细仅在客户明确要求「逐层对账」时给文件路径
+- **覆盖呈现 ≠ 精度合格**；精度仍以 §3.2 **ΔNLL < 0.1** 为准
+- 「某角色仍为 BF16」常见于默认 ignore（如 `visual.*` / `lm_head` / `embed_tokens`），不等于量化失败（见 `experiences` E-18）
+
+汇总表示例（可原样贴给客户）：
+
+```text
+# 量化覆盖汇总（角色级）
+| 角色 | 张量数 | 原 dtype | 实际精度 | 仍浮点? | ignore? |
+|------|--------|----------|----------|---------|---------|
+| attn | … | BF16 | INT8 / … | no/partial | … |
+| mlp | … | … | … | … | … |
+| visual | … | BF16 | BF16 | yes | yes（常见） |
+| lm_head | … | BF16 | BF16 | yes | yes（常见） |
+| embed | … | … | … | … | … |
+```
+
 ## 3. PPL / 下游评测
 
 > 以下为**本仓库** `utils/lm_eval.py` / `main.py --lm-eval` 封装限制，不是通用评测规范。
@@ -169,7 +212,7 @@ python3 -m utils.torch_infer --model <产物目录> --no-dispatch
 
 ### 3.2 精度对比报告（ΔPPL / ΔNLL）与合格门槛
 
-做完产物契约（§1）与 dtype（§2）之后，按下面流程出**对比报告**。
+做完产物契约（§1）、dtype（§2）与覆盖呈现（§2.1）之后，按下面流程出**对比报告**。
 
 | 符号 | 定义 |
 |------|------|
@@ -180,17 +223,18 @@ python3 -m utils.torch_infer --model <产物目录> --no-dispatch
 
 **精度正常（本 skill 口径）**：同结构 baseline 对比下 **ΔNLL < 0.1**。  
 **量化交付**默认必须跑完本节（`SKILL` 硬门禁）；仅用户明确跳过评测时可省略。  
-契约 / dtype 仍是前置硬门禁；**ΔNLL ≥ 0.1 不得宣称精度合格**，须按 `00` F1/F2 或 `05` 继续升级。
+契约 / dtype 仍是前置硬门禁；覆盖呈现（§2.1）默认须向客户展示角色汇总；**ΔNLL ≥ 0.1 不得宣称精度合格**，须按 `00` F1/F2 或 `05` 继续升级。
 
 **完成精度验证的最低交付**：四个数都要有 —— `PPL_b`、`PPL_q`、`ΔPPL`、`ΔNLL`，并给出是否 `ΔNLL < 0.1`。只报单侧 PPL 不算完成。
 
 Agent 流程：
 
 1. `python3 ./skills/scripts/check_artifact.py <产物目录>` 退出码 0
-2. 确认 `HF_DATASETS_CACHE`（默认 `./datasets`）下存在 `EleutherAI___wikitext_document_level`
-3. 对 **baseline** 与 **产物** 各跑一次 `--lm-eval`（同一 `tasks=wikitext`、同一离线缓存；
+2. `python3 ./skills/scripts/report_quant_coverage.py --src <源模型> --artifact <产物目录>`：把**角色汇总表**贴给客户（全量明细仅客户要求时加 `--detail`）
+3. 确认 `HF_DATASETS_CACHE`（默认 `./datasets`）下存在 `EleutherAI___wikitext_document_level`
+4. 对 **baseline** 与 **产物** 各跑一次 `--lm-eval`（同一 `tasks=wikitext`、同一离线缓存；
    `tensor_parallel_size` / `dtype` / `gpu_memory_utilization` 尽量一致），从输出表摘 `word_perplexity`
-4. 用脚本算差并打印（脚本不跑评测；会标注 `precision_ok`）：
+5. 用脚本算差并打印（脚本不跑评测；会标注 `precision_ok`）：
 
 ```bash
 # baseline / 产物各跑一次；pretrained= 换成真实目录
@@ -204,6 +248,8 @@ python3 ./skills/scripts/report_ppl_delta.py \
 报告模板（可原样贴给客户）：
 
 ```text
+# 覆盖：见上方「量化覆盖汇总（角色级）」；全量明细路径（若有）= <path or n/a>
+
 PPL_b   = <baseline word_perplexity>
 PPL_q   = <quant word_perplexity>
 ΔPPL    = PPL_q - PPL_b
