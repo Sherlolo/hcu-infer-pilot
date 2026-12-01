@@ -1,8 +1,7 @@
 # 阶段4 产物校验与评测
 
-> **权威来源**：仓库根 `README.md`「PPL评估」、`utils/lm_eval.py`、`utils/torch_infer.py`。
-> 顺序：**先产物契约 → 再张量 dtype → 再量化覆盖呈现（§2.1）→ 再 PPL（ΔNLL）**。前一步不过不要往下走。
-> 精度是否合格只看 **ΔNLL < 0.1**（§3.2）。定位掉点用 `--analysis`（`20` / `05`），不把 `examples/*-MSE.py` 当精度门禁或定位主手段。
+> 顺序为**产物契约 → 张量 dtype → 量化覆盖呈现（§2.1）→ HumanEval 验收**。产物校验通过后做评测。
+> 验收要求为相对 BF16 基线的 HumanEval `pass@1` 掉点 **≤ 2 个百分点**（§3.2）。定位掉点用 `--analysis`（`20` / `05`）。
 
 ## 1. 产物契约（目录级）
 
@@ -133,21 +132,21 @@ python3 tools/model_xray.py --input_dir <产物目录> --output_dir <xray输出�
 
 ### 2.1 量化覆盖呈现（客户可见，非门禁）
 
-> **时机**：量化产物已写出，且 `check_artifact`（§1）已通过之后。  
-> **目的**：让客户知道**哪些权重做了量化**，以及原精度 / 实际精度。  
-> **边界**：不属于 `score_quant_methods`（匹配度不出覆盖表）；**不并入** `check_artifact`（契约脚本保持精简，覆盖另脚本）。  
+> **时机**：量化产物已写出，且 `check_artifact`（§1）已通过之后。
+> **目的**：让客户知道**哪些权重做了量化**，以及原精度 / 实际精度。
+> **边界**：不属于 `score_quant_methods`（匹配度不出覆盖表）；**不并入** `check_artifact`（契约脚本保持精简，覆盖另脚本）。
 > **不适用**：`--alg preprocess` 浮点产物（无量化结果，见 `10`）。
 
 两层输出：
 
-1. **默认（贴给客户）**：按角色/模块汇总表  
-   角色示例：`attn` / `mlp` / `visual` / `lm_head` / `embed` / `norm` / `other`  
-   列：角色、张量数、原 dtype（多数票）、实际 dtype/精度、是否仍浮点、是否命中 ignore  
+1. **默认（贴给客户）**：按角色/模块汇总表
+   角色示例：`attn` / `mlp` / `visual` / `lm_head` / `embed` / `norm` / `other`
+   列：角色、张量数、原 dtype（多数票）、实际 dtype/精度、是否仍浮点、是否命中 ignore
 2. **按需**：全量明细 CSV/JSON（逐 weight 名），仅排查/对账时导出；**不当**默认主视图
 
 ```bash
-python3 ./skills/scripts/report_quant_coverage.py \
-  --src <源模型目录> --artifact <产物目录> [--detail out.csv|out.json]
+python3 "$QUANT_SKILL/scripts/report_quant_coverage.py" \
+  --src "$SOURCE_MODEL" --artifact "$QUANT_MODEL"
 ```
 
 - 不加 `--detail`：只打角色汇总（stdout / Markdown 表；**仅计 `*.weight`**，避免 bias 等干扰「仍浮点」）
@@ -158,7 +157,7 @@ python3 ./skills/scripts/report_quant_coverage.py \
 Agent 纪律：
 
 - 向客户默认只贴**角色汇总表**；全量明细仅在客户明确要求「逐层对账」时给文件路径
-- **覆盖呈现 ≠ 精度合格**；精度仍以 §3.2 **ΔNLL < 0.1** 为准
+- **覆盖呈现 ≠ 精度合格**；按 §3.2 判定 HumanEval pass@1 掉点
 - 「某角色仍为 BF16」常见于默认 ignore（如 `visual.*` / `lm_head` / `embed_tokens`），不等于量化失败（见 `experiences` E-18）
 
 汇总表示例（可原样贴给客户）：
@@ -174,16 +173,7 @@ Agent 纪律：
 | embed | … | … | … | … | … |
 ```
 
-## 3. PPL / 下游评测
-
-> 以下为**本仓库** `utils/lm_eval.py` / `main.py --lm-eval` 封装限制，不是通用评测规范。
-
-- 强制 `HF_DATASETS_OFFLINE=1`
-- 缓存须已在 `HF_DATASETS_CACHE`（默认 `./datasets`）下；缺则 `sys.exit(1)`（目录名以脚本为准）
-- backend / 任务 / batch **写死**（当前为 vllm + wikitext + batch 1）
-
-因此：该封装依赖不可用时，**不要**反复重试 `main.py --lm-eval`；可改用 §3.1 的 `torch_infer`，
-或绕过封装直接调 `lm_eval`（本仓库不保证后一条）。
+## 3. 量化推理与精度验收
 
 ### 3.1 回退路径：`utils/torch_infer.py`
 
@@ -208,59 +198,35 @@ python3 -m utils.torch_infer --model <产物目录> --no-dispatch
 - 在**非目标加速器**或纯 CPU 上回退路径偶发乱码输出：**乱码 ≠ 量化失败**。
   先用 `check_artifact` + `model_xray` 核对契约与 dtype，再在目标加速器上复跑或改看 PPL
 
-回退路径只证明"能加载、能生成、无明显退化"，**不能替代 PPL 数值结论**，报告里要写清楚用的是哪条路径。
+报告中记录实际使用的推理路径。快速生成冒烟完成后，再按 §3.2 验收。
 
-### 3.2 精度对比报告（ΔPPL / ΔNLL）与合格门槛
+### 3.2 HumanEval pass@1 验收
 
-做完产物契约（§1）、dtype（§2）与覆盖呈现（§2.1）之后，按下面流程出**对比报告**。
+量化交付必须完成 **OpenAI HumanEval 全量 164 题**，和同版本、同结构的 BF16 模型做配对比较。每题生成一条补全，通过该题全部单测即计为通过。掉点按百分比之差计算，**基线 pass@1 − 量化 pass@1 ≤ 2 个百分点**为达标，量化分数持平或提高也通过。按原始通过题数计算门槛。164 题中少通过 3 题达标，少通过 4 题超线。[HumanEval 官方评测说明](https://github.com/openai/human-eval#usage)
 
-| 符号 | 定义 |
-|------|------|
-| PPL | lm_eval wikitext 表格里的 `word_perplexity` |
-| `PPL_b` / `PPL_q` | baseline / 量化产物的 word_perplexity |
-| ΔPPL | `PPL_q − PPL_b` |
-| ΔNLL | `ln(PPL_q) − ln(PPL_b)`（nats） |
-
-**精度正常（本 skill 口径）**：同结构 baseline 对比下 **ΔNLL < 0.1**。  
-**量化交付**默认必须跑完本节（`SKILL` 硬门禁）；仅用户明确跳过评测时可省略。  
-契约 / dtype 仍是前置硬门禁；覆盖呈现（§2.1）默认须向客户展示角色汇总；**ΔNLL ≥ 0.1 不得宣称精度合格**，须按 `00` F1/F2 或 `05` 继续升级。
-
-**完成精度验证的最低交付**：四个数都要有 —— `PPL_b`、`PPL_q`、`ΔPPL`、`ΔNLL`，并给出是否 `ΔNLL < 0.1`。只报单侧 PPL 不算完成。
-
-Agent 流程：
-
-1. `python3 ./skills/scripts/check_artifact.py <产物目录>` 退出码 0
-2. `python3 ./skills/scripts/report_quant_coverage.py --src <源模型> --artifact <产物目录>`：把**角色汇总表**贴给客户（全量明细仅客户要求时加 `--detail`）
-3. 确认 `HF_DATASETS_CACHE`（默认 `./datasets`）下存在 `EleutherAI___wikitext_document_level`
-4. 对 **baseline** 与 **产物** 各跑一次 `--lm-eval`（同一 `tasks=wikitext`、同一离线缓存；
-   `tensor_parallel_size` / `dtype` / `gpu_memory_utilization` 尽量一致），从输出表摘 `word_perplexity`
-5. 用脚本算差并打印（脚本不跑评测；会标注 `precision_ok`）：
+1. 完成 §1–2 产物校验，记录基线与量化产物的身份。冻结题库文件及 SHA-256、源 tokenizer、原始代码补全 prompt、推理后端和版本、设备配置、停止串、生成长度和单题评分超时。沿用已验证的后端。默认每题一次 greedy 生成，生成上限 256 token，停止串沿用 `\nclass`、`\ndef`、`\n#`、`\nif`、`\nprint`。两侧与每轮复测使用同一口径。
+2. 分别运行 BF16 基线与量化候选并保存补全，JSONL 每行包含 `task_id` 和 `completion`，补全不含原始 prompt。可以复用已验证的 Transformers/Compressed Tensors 参考路径，以同一个源 tokenizer 调用 `lm_eval` 的 `HFLM.generate_until`。候选须按其权重与激活量化配置执行。动态 A8 时用模块配置与实际前向调用确认目标层执行了动态量化，并记录是参考路径还是推理引擎。两侧都能以同口径运行后再作比较。
+3. 用 HumanEval 判分器对两份补全执行官方单测。模型生成的代码只在独立、无网络、非特权、受资源限制的 CPU 沙箱中执行。题库与补全以只读方式提供，判分器的输出写入沙箱临时目录。先验证官方标准答案通过 164/164，再评两侧补全。使用相同单题超时，默认 3 秒并记录超时题数。[HumanEval 判分器](https://github.com/openai/human-eval)
+4. 用 Pilot 脚本核对双方都包含 164 道官方题的唯一判分结果，计算并记录通过题数、双方 pass@1、差值和验收结论。脚本接收官方判分结果 JSONL 或 gzip JSONL，每行含 `task_id` 和布尔型 `passed`。
 
 ```bash
-# baseline / 产物各跑一次；pretrained= 换成真实目录
-python3 main.py --lm-eval "pretrained=<baseline>,tensor_parallel_size=2,dtype=auto,gpu_memory_utilization=0.6"
-python3 main.py --lm-eval "pretrained=<产物>,tensor_parallel_size=2,dtype=auto,gpu_memory_utilization=0.6"
-
-python3 ./skills/scripts/report_ppl_delta.py \
-  --baseline-ppl <PPL_b> --quant-ppl <PPL_q>
+python3 "$QUANT_SKILL/scripts/report_humaneval_delta.py" \
+  --baseline-results "$BF16_JUDGMENTS" --quant-results "$QUANT_JUDGMENTS"
 ```
 
-报告模板（可原样贴给客户）：
+退出码 0 表示通过精度门槛，1 表示掉点超线，2 表示缺失题目或输入无效。超线按 `00` F 或 `05` 定位并用同口径复测。题库、后端或隔离判分受阻时标为待验证。报告保留量化覆盖角色汇总、生成设定、逐题结果、超时、数据版本及对应的产物路径。
 
-```text
-# 覆盖：见上方「量化覆盖汇总（角色级）」；全量明细路径（若有）= <path or n/a>
+### 3.3 WikiText PPL 诊断
 
-PPL_b   = <baseline word_perplexity>
-PPL_q   = <quant word_perplexity>
-ΔPPL    = PPL_q - PPL_b
-ΔNLL    = ln(PPL_q) - ln(PPL_b)   # nats
-precision_ok = yes|no            # yes 当且仅当 ΔNLL < 0.1
+需要分析语言模型误差时，可在两侧以同一口径补测 WikiText。执行工程的 `main.py --lm-eval` 封装通常固定为 vLLM + WikiText + batch 1，并要求 `HF_DATASETS_CACHE` 已有相应离线缓存。以实际执行版本为准。
+
+```bash
+python3 "$QUANT_SKILL/scripts/report_ppl_delta.py" --baseline-ppl "$PPL_B" --quant-ppl "$PPL_Q"
 ```
 
-客户问「是否达标」：以 **ΔNLL < 0.1** 回答；不达标则进 `05` / `00` F 升级，不要改口无门槛。
+记录 PPL、ΔPPL 和 ΔNLL 时注明对应候选和评测条件。量化交付的精度结论统一取自 §3.2。
 
 ## 4. 评测对比基线的纪律
 
-- 对比必须是**同结构同层数**的 BF16 源（或同结构预处理浮点），不能拿全量模型 PPL 去比 mini 产物
-- 精度结论必须给出 §3.2 的四个数 + 是否 ΔNLL < 0.1；缺任一等于没结论
-- ΔNLL ≥ 0.1：走 `05-precision-debug.md` / `00` Dense·MoE 升级阶梯，不要直接改方案或谎报合格
+- 基线使用同版本、同结构、同层数的 BF16 源权重。mini 冒烟只能比较自己的同结构基线。
+- 复用历史基线时，核对模型、题库、prompt、采样、后端和评分设置一致。评测路径改变后，重新跑两侧。

@@ -175,7 +175,7 @@ AutoQuantize **只**写 `autoquantize_plan.json`。每次跑完后**必须**再�
 源模型 → auto_quantize → autoquantize_plan.json
        → plan_to_scheme.py → autoquantize_scheme.json   ← 必做
        → 按 scheme 角色多数位宽 + _exceptions 翻译到后端
-       → GPTQ/RTN/打包 → check_artifact + PPL
+       → GPTQ/RTN/打包 → check_artifact + HumanEval
 ```
 
 ### 6.1 转换命令
@@ -211,7 +211,7 @@ python3 ./skills/scripts/plan_to_scheme.py \
    - **仅路由专家 W4A8**：多数 INT4 落在 experts、其余应保持浮点 → `--quantize_only_experts` + pack A8（见 `13` §3.1）
    - **混合 W4A8**：INT4 + INT8 并存 → `--force_int8` + pack A8
    - **examples 离线脚本**：按该目录 README / 单脚本参数写入 `mixed_precision`（或等价分组），一次跑完
-4. 跑量化 → `check_artifact` → 按 `04` 做 PPL；**ΔNLL < 0.1** 才算精度正常，否则按 `00` F / `05` 升级  
+4. 跑量化 → `check_artifact` → 按 `04` 做 HumanEval。pass@1 掉点 **≤ 2 个百分点**才达标，超线按 `00` F / `05` 升级
 5. 例外层过多或 unmapped 偏大：加大校准 / 调 `effective-bits` 重跑 AutoQuantize，或手工覆盖例外层后再量化
 
 ---
@@ -231,4 +231,4 @@ python3 ./skills/scripts/plan_to_scheme.py \
 - 不得把 Top-10 敏感度报告当成完整量化配方  
 - 不得对未注册 EP 的模型使用 `--parallel ep`  
 - 不得伪造 plan 或跳过 `coverage` 审查直接开向量化  
-- 不得声称 AutoQuantize「已完成量化」——量化交付须产物契约 + `04` §3.2（除非用户明确跳过评测；见 `SKILL`）
+- 不得声称 AutoQuantize「已完成量化」——量化交付须通过产物校验和 `04` §3.2 精度验收
