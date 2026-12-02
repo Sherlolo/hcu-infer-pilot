@@ -1,6 +1,6 @@
 # 阶段4 产物校验与评测
 
-> 顺序为**产物契约 → 张量 dtype → 量化覆盖呈现（§2.1）→ HumanEval 验收**。产物校验通过后做评测。
+> 顺序为**产物契约 → 张量 dtype → 量化覆盖呈现（§2.1）→ 多候选 KL 快筛（§3.4）→ 入围产物 HumanEval 验收**。产物校验通过后做评测。
 > 验收要求为相对 BF16 基线的 HumanEval `pass@1` 掉点 **≤ 2 个百分点**（§3.2）。定位掉点用 `--analysis`（`20` / `05`）。
 
 ## 1. 产物契约（目录级）
@@ -123,7 +123,7 @@ python3 tools/model_xray.py --input_dir <产物目录> --output_dir <xray输出�
 判据：
 
 - 该量化的层：权重 dtype 是 int8 / fp8 / int32-packed，且**必有配对 scale**
-- 不该量化的层（`modules_to_not_convert` / `ignore` / `targets` 之外，以及所有 `*norm`、`embed_tokens`、`lm_head`）：仍是 bf16
+- 不该量化的层（`modules_to_not_convert` / `ignore` / `targets` 之外，以及本次配方保护的 norm、embedding 或输出头）：仍是 bf16
 - 不存在残留 `weight_scale_inv`（block FP8 源格式痕迹，说明解包没做干净）
 - MoE 的 K 维是否减半：int8 packed → K/2；int32 packed → K/8；纯 INT8 → K 不变。**用 `weight_shape` 或已知 `intermediate_size` 交叉验证**
 - fused 3D int8 + scale 若出现在产物里，按三条不变式验收即可，并以该路径文档/脚本为准，不要凭键名形态猜路线
@@ -230,3 +230,22 @@ python3 "$QUANT_SKILL/scripts/report_ppl_delta.py" --baseline-ppl "$PPL_B" --qua
 
 - 基线使用同版本、同结构、同层数的 BF16 源权重。mini 冒烟只能比较自己的同结构基线。
 - 复用历史基线时，核对模型、题库、prompt、采样、后端和评分设置一致。评测路径改变后，重新跑两侧。
+
+### 3.4 固定轨迹的 KL 快筛
+
+多候选搜索中，先对每个真实打包产物测输出分布，再让入围产物跑 §3.2。单个指定配方可直接验收。使用与 PTQ 校准、选层诊断及最终 HumanEval 分开的代表性提示，让同版本 BF16 教师生成一次回答。用生成时的原始 prompt ID 和输出 ID 拼接成 JSONL，每条形如 `{"token_ids":[18,21,37,41],"score_start":2}`，这里从下标 2 的第一个回答 token 开始评分。保留模板、特殊 token 和完整上下文。避免从生成文本重新分词。锁定轨迹哈希、教师权重指纹、词表及 ID 映射、软件版本、TP、长度和原始 logprobs 设置。BF16_REVISION 使用固定快照提交或已校验的分片 SHA256 清单摘要。PROTOCOL_HASH 取 tokenizer 文件哈希、模板、引擎版本、设备/TP 和运行参数清单的 SHA256。SGLang 对照服务配置取值，并锁定版本和模型路径，评分期间禁止热切换。不同候选复用同一份轨迹与缓存。
+
+在目标海光推理环境中执行。下面的两个服务也可在同一卡上先后启动。对 vLLM 可将两处 `--endpoint URL` 换成 `--vllm --engine-options '{"tensor_parallel_size":4}'`（TP 按现场替换），直接加载各自的模型。Python ≥ 3.10。
+
+```bash
+KL="$QUANT_SKILL/scripts/score_trace_kl.py"
+common=(--traces "$TRACES" --cache "$TEACHER_CACHE" --teacher-model "$BF16_MODEL" --teacher-id "$BF16_REVISION" --protocol-id "$PROTOCOL_HASH")
+python3 "$KL" teacher "${common[@]}" --endpoint "$BF16_URL" --served-model "$BF16_MODEL"
+python3 "$KL" score   "${common[@]}" --endpoint "$QUANT_URL" --served-model "$CANDIDATE"
+```
+
+按教师强制方式在同一前缀预测下一个 token。默认取教师概率最高的 128 个 ID，候选查询这些 ID 的原始 logprob，剩余词表合为一桶。尾桶设置 `1e-7` 的数值下限并重新归一化。每个位置计算 `Σ p × (log p − log q)`，对全部有效回答 token 等权平均，单位 nat/token。数值越低，候选在这批前缀上越接近教师。只比较同协议的结果，无通用 KL 及格线。教师自比应接近 0，先用短轨迹核对位置、服务身份和分布再批量评分。
+
+SGLang 需支持输入 top-logprobs 和指定 ID 的输入 logprobs；按 `--block-size` 分块查询。支持 `prompt_logprob_token_ids` 的 vLLM 版本可在一次 prefill 中直接收集每个位置的教师 ID。旧版自动走兼容路径（插件有接口但未实现时可显式传 `--vllm-compat`），首次取候选前 K 个，缺失的教师 ID 以相同前缀追加该 ID，批量读取其真实 prompt logprob；可调大 `--probe-k` 减少补查，若缺失 ID 多，兼容路径的实际耗时可能明显增加。固定原始概率、关闭影响概率的 logits 处理器，测量实际 token 数及耗时。端点不返回所需概率、候选跑到浮点回退或无可比教师时，记下阻塞。对普通配方仍可直接做同口径 HumanEval；极致搜索缺少目标后端证据则标为待验证。
+
+在 KL 与客户目标的非劣候选上，用另一小组固定提示自由生成长答案，记录重复、截断、不能结束和输出退化，再对入围模型跑全量 HumanEval。主模型上的 KL 覆盖主模型 logits；草稿模块另测真实推测解码路径。报告注明缓存指纹、K、计分 token 数、KL、耗时、长生成检查及最终任务分数。[QDA 的候选评价与长生成检查](https://arxiv.org/html/2611.23388v1#S4.SS2)

@@ -4,7 +4,7 @@ description: >-
   one-click-quant 仓库的一键量化使用指南，覆盖量化历史适配判定、Dense/MoE/超大模型链路、
   已适配方案菜单、客户自提评估、未适配推荐、llmc/examples/MoE-Quant 三类路径、
   模型准备、量化执行、preprocess（QuaRot/AWQ/Smooth 可开条件）、scheme 扩展、
-  量化覆盖汇总、HumanEval 验收（pass@1 掉点不超过 2 个百分点）、精度调优排查。
+  极致量化、逐层混合 W4A8/W8A8、教师轨迹 KL 快筛、量化覆盖汇总、HumanEval 验收（pass@1 掉点不超过 2 个百分点）、精度调优排查。
   当涉及 one-click-quant、新模型、未适配模型、已适配模型、量化方案推荐、客户自定义方案评估、
   模型量化方法推荐、method-model-map、preprocess 是否需要、main.py、llmc、examples、MoE-Quant、
   slimquant、--scheme、--alg、model_free_ptq、preprocess recipe、adapter、quant_templates.yaml、
@@ -26,6 +26,8 @@ description: >-
 3. 无适用历史时依 `00` 阶段 D 评分并核对候选。评分时将执行工程传给 `--quant-root`。现有方案不足时，按 Dense / MoE 路径确定参考实现和最小扩展点（`11` / `13`）。
 4. 按用户指定或确认的方案执行。需要扩展时，在任务 checkout 主动实现并先做冒烟，再全量生成权重。未适配 >500 GB 按 `00` 的超大规则。
 
+
+允许 W4A8/W8A8 混合且选择极致量化时，按 [22 §9](references/22-auto-quantize.md) 盘点遗漏角色、生成精确逐模块目标、核对目标后端。目标海光设备与负载具备时按 [22 §10](references/22-auto-quantize.md) 复用 Prof 热点、实测 GEMM 并细化原生 ILP。多候选按 [04 §3.4](references/04-verify-eval.md) 用同前缀教师 KL 快筛，入围产物再做 HumanEval。
 
 ## 执行
 
@@ -58,7 +60,7 @@ description: >-
 | preprocess / MoE-Quant / scheme 扩展点 | 评测平台、推理服务运维 |
 | 产物契约和 HumanEval 验收（相对 BF16 基线掉点 ≤ 2 个百分点，见 `04`） | 「可行方案」≠ 自动精度合格 |
 | 量化覆盖汇总（角色表及按需明细，见 `04` §2.1） | 匹配评分阶段的权重覆盖预测 |
-| AutoQuantize 计划生成 → `plan_to_scheme.py` → 按 `autoquantize_scheme.json` 量化（`22`） | 把 plan / Top-10 当已量化产物；跳过 scheme 转换；未注册 EP 却开 `--parallel ep` |
+| AutoQuantize 计划生成 → `plan_to_scheme.py` → 普通角色方案或极致模式精确模块组（`22`） | 把 plan / Top-10 当已量化产物；跳过 scheme 转换；未注册 EP 却开 `--parallel ep` |
 | 三类路径：llmc / examples / MoE-Quant；Dense·MoE·超大链路（`00`/`03`） | SlimQuant；超大走 llmc；Dense 超大强制量化 |
 
 ## 硬门禁（不满足即停）
@@ -118,6 +120,6 @@ python3 "$QUANT_SKILL/scripts/report_humaneval_delta.py" --baseline-results "$BF
 python3 ./skills/scripts/plan_to_scheme.py --plan <autoquantize_plan.json> --out <autoquantize_scheme.json>
 python3 ./skills/scripts/score_quant_methods.py --model <HF目录> --quant-root <执行工程> [--target auto|fp8|int8|w4|w4a8]
 ```
-`model_xray` 无非零退出码语义，读其 JSON。`<期望值>` 对照 `04` §1.1（多为 `compressed-tensors`）。AutoQuantize 每次跑完须生成 scheme（`22` §6）。
+`model_xray` 无非零退出码语义，读其 JSON。`<期望值>` 对照 `04` §1.1（多为 `compressed-tensors`）。AutoQuantize 普通角色方案见 `22` §6，极致模式逐模块精确目标见 §9。
 `score_quant_methods`：工程匹配度；改分见 `07`；推荐阶段按 `06` 展示。
 `report_quant_coverage` 在产物校验后运行（`04` §2.1），默认按角色汇总和按需导出全量明细。
