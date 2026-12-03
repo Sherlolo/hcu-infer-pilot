@@ -24,10 +24,10 @@
 
 1. **环境**：需适配当前 NVIDIA/DCU 的 PyTorch，并安装 `nvidia-modelopt[hf]==0.47.0`（版本以 README 为准；保留厂商 PyTorch）。
 2. **工作目录**：从 **one-click-quant 仓库根**运行；`--output` **不得覆盖已有文件**。
-3. **模型输入**：本地 HF 目录（`config.json` + safetensors）。支持浮点；已接入解码的 Block FP8 / MXFP4 等可分析（须先解码到 FP16/BF16/FP32 工作精度）。架构须被 Transformers + ModelOpt 支持。
+3. **模型输入**：本地 HF 目录（`config.json` + safetensors）。支持浮点；已接入解码的 Block FP8 / MXFP4 等可分析（须先解码到 FP16/BF16/FP32 工作精度）。通用单卡路径依赖兼容的 Transformers 与 ModelOpt；自定义架构可按 §4 扩展。
 4. **单卡模式**：默认 `--parallel single` 需单卡装下**完整解码模型 + 评分开销**。装不下则不得强制坚持单卡。
 5. **EP 模式（`--parallel ep`）**：
-   - **仅**已实现 runtime：`mimo_v2`、`kimi_k3`、`kimi_k31`（见 `model_load/__init__.py`）
+   - 仅支持已注册且验证兼容的 runtime。基础版本示例有 `mimo_v2`、`kimi_k3`、`kimi_k31`，以工作树的 `model_load/__init__.py` 为准。
    - 须 `torchrun` 多进程；**专家数 % nproc == 0**；校准序列块数须为进程数的正整数倍
    - **无通用 TP**；未注册 EP 的模型不要传 `--parallel ep`
 6. **候选配方固定**：权重 channel INT4/INT8 + 动态 per-token A8（见 plan `policy`）；不是任意 scheme 搜索器。
@@ -62,7 +62,7 @@ python -m utils.auto_quantize \
 - 需要自定义代码时加 `--trust-remote-code`。
 - DCU 设备名仍用 `cuda:0`（配合 `HIP_VISIBLE_DEVICES`）。
 
-### 3.3 EP（仅 MiMo / Kimi）
+### 3.3 EP（已注册且验证兼容的模型）
 
 ```bash
 CUDA_VISIBLE_DEVICES=0,1 HIP_VISIBLE_DEVICES=0,1 \
@@ -122,16 +122,20 @@ python -m torch.distributed.run --standalone --nproc_per_node=2 \
 | EP runtime | 同文件 `*Runtime` + `_MODELS` 注册 | 装不下单卡、需专家分片逐块加载 |
 | 范围 / 分组 / 排除 | 子类 `ModelAdapter`（如 `MiMoScopeAdapter` / `KimiScopeAdapter`） | 特殊 fused 名、整层 experts 一组决策 |
 
-注册 EP：在 `model_load/__init__.py` 的 `_MODELS` 增加 `model_type → (模块, Runtime类)`。  
-**未注册则禁止对该模型宣称「可 EP」。**
+Agent 发现新架构缺少支持时，使用固定版本的独立任务工作树，按缺口主动适配：
+
+1. 读取实际 checkpoint 的配置、索引和代表性张量。对照已有 MiMo/Kimi 实现，复用适用的张量读取、低精度解码、模型加载和 EP 实现。识别共享参数、融合组和目标引擎的运行时别名。模型和评分开销能放进单卡时优先复用单卡路径。超出单卡时，为可按专家拆分的 MoE 核实并补齐 EP 支持。
+2. 仅实现本模型需要的解码、加载、可微模型路径和范围映射。EP 实现须核对专家所有权、共享参数计数及全局组名，在 `model_load/__init__.py` 的 `_MODELS` 注册 `model_type → (模块, Runtime类)`。推理专用 forward 或设备内核若没有反向能力，分析侧先复用已有可微参考路径，校验输出后再用它收集敏感度。
+3. 先用同结构 mini 或代表性层验证解码、输出一致性与显存边界。再核对代表性样本的真实前后向、W4/W8 分数及路由覆盖。EP 先跑 `--dry-run`，再做小范围真实多卡评分和合并，校验各 rank 归属、组内模块及参数总数。通过后运行完整搜索。参数缺失、评分路径无法反传或覆盖不足时记录具体失败和已验证的边界，可并行完成历史配方的检查。
 
 ### 4.3 适配检查清单
 
 - [ ] `config.json` 的 `model_type` / architectures 已确认
 - [ ] 单卡试通或已挂 EP runtime
 - [ ] 源 ignore / `--exclude` 覆盖 vision、mtp、router 等不应搜的层
-- [ ] `--dry-run`（EP）或小 `--include` smoke 通过后再全量
+- [ ] 代表性样本通过真实前后向和两档评分。使用 EP 时，额外验证元数据预检与多卡计划合并，再跑全量
 - [ ] plan `coverage` / `uncertain_groups` 可接受后再制定方案
+- [ ] 如打包脚本未消费逐模块计划，在任务工作树扩展现有入口，先用样本验证 W4/W8 实际落盘和目标运行时映射
 
 ---
 
@@ -163,7 +167,7 @@ python -m torch.distributed.run --standalone --nproc_per_node=2 \
 B_actual = 4 + 4 * p8    →   p8 ≤ (B_target − 4) / 4
 ```
 
-例：`4.2` → 至多约 5% 权重元素为 W8。组大小不等时必须用加权，不能「数层数」。
+`4.2` 允许最多约 5% 的搜索参数元素为 W8，至少约 95% 为 W4。这里按参数元素计，受组大小、允许档位及覆盖条件约束，保留精度的保护项在搜索范围外。实际平均位宽和逐组选择从计划的 `actual_effective_bits`、`groups` 和 `module_bits` 读取。
 
 ---
 
@@ -233,11 +237,11 @@ python3 ./skills/scripts/plan_to_scheme.py \
 - 不得伪造 plan 或跳过 `coverage` 审查直接开向量化  
 - 不得声称 AutoQuantize「已完成量化」——量化交付须通过产物校验和 `04` §3.2 精度验收
 
-## 9. 极致量化（用户允许混合 W4A8/W8A8 时）
+## 9. 极致量化（逐通道 W4A8/W8A8）
 
-1. **锁定搜索空间。** 固定模型、源配置保护项、量化算法、动态逐 token INT8 激活、逐输出通道 INT4/INT8 权重、目标推理版本与 TP。记录优化目标（默认实际权重字节最少，用户也可指定吞吐或时延）、校准集、KL 留出轨迹及候选数/机时预算。沿用任务预算；未指定时先测一个可执行的历史参考，最多再构建三个不同方案。明确要求全 W4 的任务继续走普通模式。
+1. **锁定搜索空间。** 用户只说「极致量化」时，使用逐输出通道 INT4/INT8 权重和动态逐 token INT8 激活，默认优先实际权重字节最少。用户明确指定全 W4A8 时沿用固定配方。锁定模型、源配置保护项、算法、目标推理版本与 TP、校准集、KL 留出轨迹及候选数和机时预算。未指定候选预算时，先测一个可执行的历史参考，最多再构建三个不同方案。
 2. **盘点历史配方。** 对参考产物用 `report_quant_coverage.py --src "$SOURCE_MODEL" --artifact "$REFERENCE" --detail "$WORK/coverage.json"`。从明细选取 still_float、ignore、only_in、other 中的矩阵，按源参数量排序。对照模型 forward、checkpoint 索引和服务加载器，记录物理权重 → 运行时模块 → 融合/TP 后算子、共享或绑定关系、现有位宽、允许位宽和验证方式。共享参数只计一次。没有历史产物时先做源/源盘点，结合配方建立真实参考产物后复核。逐项区分用户硬保护、工具未支持和可验证的历史排除。源配置的 ignore 优先于 AutoQuantize include。拟扩展只在隔离 adapter/任务配方内具名开放授权候选，验证其余保护不变。自定义 ParallelHead、函数式投影、融合专家可需 adapter；embedding 查表单列。
-3. **在预算内提案。** 从执行 checkout 核对 `utils/auto_quantize/__main__.py`、ModelOpt 版本及加载能力。缺入口可在独立工作树使用已核验包含该工具的执行版本，本地已核验 one-click-quant 的 `origin/moe-quant-v2` 含此入口。示例使用核验过的提交，`git -C "$QUANT_ROOT" worktree add --detach "$WORK/quant-search" 47bad06b2cc53c995dad409c4ac10c74abd11b03`（本地有该对象时）。若尚无该引用且允许联网，先 `git -C "$QUANT_ROOT" fetch origin moe-quant-v2`，核实 `FETCH_HEAD:utils/auto_quantize/__main__.py` 并固定该提交。记录分析与打包各自版本。先验证单卡能容纳完整解码与评分，或模型有已注册的兼容 EP runtime；服务 TP4 不能给分析工具提供通用 TP。DeepSeek 如不满足这两种条件，在授权预算内先适配并冒烟，否则标注自动搜索待适配，仅验证可运行的历史参考。在具备能力的执行根目录按 §3 运行 AutoQuantize，常用起始预算 4.2。低位宽候选 KL 退化时可试 4.5 或 5.0，稳定则向更低的可行预算试探。这是搜索范围内参数加权的预算。融合组、绑定权重以及仅支持 W8 的模块约束优先；相同模块位宽表与角色范围只构建一次。未覆盖的专家先补校准覆盖，仍不足则沿用已验证精度并标注。
+3. **适配并生成原生计划。** 固定包含 `utils/auto_quantize/__main__.py` 的执行版本及兼容的 ModelOpt，优先查已绑定的 one-click-quant；缺入口时核验其 `moe-quant-v2` 分支或可用的等价提交。将经验证的提交记为 `QUANT_COMMIT`，需要适配时用 `git -C "$QUANT_ROOT" worktree add --detach "$WORK/quant-search" "$QUANT_COMMIT"` 创建独立工作树。按 §4 主动补齐加载和分析能力，验证通过后按 §3 运行。记录实际分析与打包版本。默认首轮平均位宽上限 4.2，用户给出上限时以该上限为准。若默认 4.2 低于锁定为 W8 的搜索组所决定的可行下界，先核对分组和覆盖，再在默认搜索预算内试可行上限，记录原因。精度退化时可试 4.5、5.0 等更宽松的预算，指标稳定时可试更低的可行预算，始终遵守用户明示上限。不同预算生成相同位宽表时复用产物。未覆盖的专家先补校准覆盖，仍不足则沿用已验证位宽并注明。
 有目标海光环境和代表负载时，在构建候选前按 §10 复用实测热点和原生计划生成性能候选。
 
 4. **按完整模块表构建。** 在分析环境先用 `utils.auto_quantize.api.load_plan(path)` 校验成本、分组、形状元数据，按 §6 核对模型身份。极致模式运行下方转换，执行依据为 `module_bits`。输出只含明确命名的 W4/W8 目标和实际激活配置，保留同角色中的逐层例外。通用 Linear 且名称一致时，将该 JSON 作为 `GPTQModifier(config_groups=groups, ignore=protected)` 的 config_groups 输入既有 oneshot 校准与打包链。特殊 MoE/TP 路径按实际物理权重别名翻译到 examples 或 MoE-Quant，映射表逐项对账。无法表达某组时在任务 checkout 扩展 packer 或保留参考方案并注明。每个目标必须恰好命中，核对 pack 后位宽、scale、保护层及真实运行时分发。可用下方 `--verify-plan` 对账搜索范围内的落盘位宽，非零退出时定位缺失或冲突。名称不一致时按已核实映射传 `--module-map`，JSON 值是实际张量的规范化键列表（例如 `{"lm_head":["head.weight"]}`）。源精度、布局或别名使脚本无法推断时，用后端 packer、原始形状和 scale 取证，仍无法证明则保留待验证状态。该对账只验证存储，A8 分发另行取证。角色级多数票与 Top-10 摘要只用于解释。
@@ -255,6 +259,8 @@ python3 "$QUANT_SKILL/scripts/report_quant_coverage.py" --src "$SOURCE_MODEL" \
 ## 10. 用海光 GEMM 实测细化原生 ILP
 
 AutoQuantize 已调用 ModelOpt 的全局 ILP。在 `moe-quant-v2` 的 `utils/auto_quantize/api.py` 和 `ep.py` 中，每组候选提供梯度扰动分数，成本为 `weight_elements × bits / 16`。EP 先汇总各 rank，再求一次全局解。保留此结果为参考方案。普通 W4A8 或只需按平均位宽分配的任务直接用原生入口。极致模式有实际海光环境和负载时，由 Agent 完成下面的取数和比较。缺测时记录覆盖范围，继续用原生计划做可执行的工作。
+
+原生 ILP 在大小预算内尽量降低敏感度代理。速度目标另外根据实际形状与位宽测量，因为 W4 内核的拆包、布局转换和融合方式会改变耗时，同一层在 prefill 与 decode 下也可有不同结果。如果 W8 实测更快，且改用 W8 后仍符合位宽及敏感度约束，速度求解可选 W8。两份计划可能相同，此时复用同一产物。
 
 **取热点与调用次数。** 从 InfraFlow 的 `hcu-infer-analyze` 及 `profile-analyze` 复用已验证的归因、rank、phase、`operators[].key/calls/attributed_us/in_hot_set`。先测累计墙钟贡献高或逻辑 FLOPs 高的投影。用实际调用链将 key 映射到 AutoQuantize 的完整 group 名。M/N/K 取 TP 后本 rank 的实际形状；MoE 取路由命中的专家和实际 token 数。各 phase 取代表性 rank，prefill/decode 按业务频率加权。对每次物理调用列出内部所有 GEMM 的 [M,N,K]（batch/grouped 按实际矩阵计），逻辑 FLOPs 为 `calls × Σ2MNK`。同一融合调用需要共同定宽的组放进一个 bundle。单 key 聚合了不同层时，有归因证据才可按调用数拆分。无法归因的组保留在原计划。
 

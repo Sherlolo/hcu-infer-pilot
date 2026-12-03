@@ -48,7 +48,7 @@ description: >-
 ## 知识
 
 - `--analysis`（事后敏感层诊断）→ [20-analysis.md](references/20-analysis.md)
-- **AutoQuantize**（事前 INT4/INT8 位宽计划）→ [22-auto-quantize.md](references/22-auto-quantize.md)
+- **AutoQuantize**（新模型加载与 EP 适配、INT4/INT8 位宽计划）→ [22-auto-quantize.md](references/22-auto-quantize.md)
 - 易误读边界 → [experiences.md](references/experiences.md)
 
 ## 不负责 / 去向
