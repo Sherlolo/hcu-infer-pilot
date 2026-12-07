@@ -8,7 +8,7 @@ import sys
 
 
 TASK_IDS = {"HumanEval/{}".format(index) for index in range(164)}
-MAX_DROP_PP = 2
+MAX_DROP_PP = 1
 
 
 def load_judgments(path):

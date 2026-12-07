@@ -215,7 +215,7 @@ python3 ./skills/scripts/plan_to_scheme.py \
    - **仅路由专家 W4A8**：多数 INT4 落在 experts、其余应保持浮点 → `--quantize_only_experts` + pack A8（见 `13` §3.1）
    - **混合 W4A8**：INT4 + INT8 并存 → `--force_int8` + pack A8
    - **examples 离线脚本**：按该目录 README / 单脚本参数写入 `mixed_precision`（或等价分组），一次跑完
-4. 跑量化 → `check_artifact` → 按 `04` 做 HumanEval。pass@1 掉点 **≤ 2 个百分点**才达标，超线按 `00` F / `05` 升级
+4. 跑量化 → `check_artifact` → 按 `04` 做 HumanEval。pass@1 掉点 **≤ 1 个百分点**才达标，超线按 `00` F / `05` 升级
 5. 例外层过多或 unmapped 偏大：加大校准 / 调 `effective-bits` 重跑 AutoQuantize，或手工覆盖例外层后再量化
 
 ---

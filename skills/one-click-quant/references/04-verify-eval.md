@@ -1,7 +1,7 @@
 # 阶段4 产物校验与评测
 
 > 顺序为**产物契约 → 张量 dtype → 量化覆盖呈现（§2.1）→ 多候选 KL 快筛（§3.4）→ 入围产物 HumanEval 验收**。产物校验通过后做评测。
-> 验收要求为相对 BF16 基线的 HumanEval `pass@1` 掉点 **≤ 2 个百分点**（§3.2）。定位掉点用 `--analysis`（`20` / `05`）。
+> 验收要求为相对 BF16 基线的 HumanEval `pass@1` 掉点 **≤ 1 个百分点**（§3.2）。定位掉点用 `--analysis`（`20` / `05`）。
 
 ## 1. 产物契约（目录级）
 
@@ -202,7 +202,7 @@ python3 -m utils.torch_infer --model <产物目录> --no-dispatch
 
 ### 3.2 HumanEval pass@1 验收
 
-量化交付必须完成 **OpenAI HumanEval 全量 164 题**，和同版本、同结构的 BF16 模型做配对比较。每题生成一条补全，通过该题全部单测即计为通过。掉点按百分比之差计算，**基线 pass@1 − 量化 pass@1 ≤ 2 个百分点**为达标，量化分数持平或提高也通过。按原始通过题数计算门槛。164 题中少通过 3 题达标，少通过 4 题超线。[HumanEval 官方评测说明](https://github.com/openai/human-eval#usage)
+量化交付必须完成 **OpenAI HumanEval 全量 164 题**，和同版本、同结构的 BF16 模型做配对比较。每题生成一条补全，通过该题全部单测即计为通过。掉点按百分比之差计算，**基线 pass@1 − 量化 pass@1 ≤ 1 个百分点**为达标，量化分数持平或提高也通过。按原始通过题数计算门槛。164 题中少通过 1 题达标，少通过 2 题超线。[HumanEval 官方评测说明](https://github.com/openai/human-eval#usage)
 
 1. 完成 §1–2 产物校验，记录基线与量化产物的身份。冻结题库文件及 SHA-256、源 tokenizer、原始代码补全 prompt、推理后端和版本、设备配置、停止串、生成长度和单题评分超时。沿用已验证的后端。默认每题一次 greedy 生成，生成上限 256 token，停止串沿用 `\nclass`、`\ndef`、`\n#`、`\nif`、`\nprint`。两侧与每轮复测使用同一口径。
 2. 分别运行 BF16 基线与量化候选并保存补全，JSONL 每行包含 `task_id` 和 `completion`，补全不含原始 prompt。可以复用已验证的 Transformers/Compressed Tensors 参考路径，以同一个源 tokenizer 调用 `lm_eval` 的 `HFLM.generate_until`。候选须按其权重与激活量化配置执行。动态 A8 时用模块配置与实际前向调用确认目标层执行了动态量化，并记录是参考路径还是推理引擎。两侧都能以同口径运行后再作比较。
