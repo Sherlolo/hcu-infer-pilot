@@ -95,7 +95,7 @@ description: >-
 
 - [ ] 已完成 `00` 取证 + 适配结论（历史）+ Dense/MoE/超大分支 + 阶段 D（匹配度列表或历史菜单）
 - [ ] 用户已指定或确认具体方案，或明确授权 Agent 代选。涉及不同交付结果的方案取舍已明确。
-- [ ] 模型路径和配置有效，具备可比浮点基线、HumanEval 题库、评测后端和隔离评分环境。已有入口可执行。新入口先实现并通过冒烟，再全量运行。
+- [ ] 模型路径和配置有效，具备可比浮点基线、EvalScope、HumanEval 题库、目标推理后端和隔离评分环境。先通过冒烟，再全量运行。
 - [ ] 产物盘空间充足（约源权重规模）
 
 - [ ] 量化报告已包含 `04` §2.1 的角色级覆盖汇总。按需提供全量明细路径。
@@ -116,7 +116,7 @@ python3 ./skills/scripts/check_recipe.py preprocess/recipes/<recipe>   # ls 该�
 python3 ./skills/scripts/check_artifact.py <产物目录> --expect-quant-method <期望值>
 python3 "$QUANT_SKILL/scripts/report_quant_coverage.py" --src "$SOURCE_MODEL" --artifact "$QUANT_MODEL"
 python3 tools/model_xray.py --input_dir <模型目录> --output_dir <输出目录>   # 必须显式 --output_dir
-python3 "$QUANT_SKILL/scripts/report_humaneval_delta.py" --baseline-results "$BF16_JUDGMENTS" --quant-results "$QUANT_JUDGMENTS"
+python3 "$QUANT_SKILL/scripts/report_humaneval_delta.py" --baseline-reviews "$BF16_EVALSCOPE_REVIEWS" --quant-reviews "$QUANT_EVALSCOPE_REVIEWS"
 python3 ./skills/scripts/plan_to_scheme.py --plan <autoquantize_plan.json> --out <autoquantize_scheme.json>
 python3 ./skills/scripts/score_quant_methods.py --model <HF目录> --quant-root <执行工程> [--target auto|fp8|int8|w4|w4a8]
 ```

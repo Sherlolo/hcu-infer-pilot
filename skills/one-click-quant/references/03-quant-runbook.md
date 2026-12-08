@@ -170,7 +170,7 @@ MoE-Quant 侧的 `--ignore` / `--force_int8` 见 `13-ext-moe-quant.md` §3，与
 方案与产物 dtype 不符时，回查 `--ignore` 与 `targets`。HumanEval 掉点超线时按 `00` F1/F2 升级。
 
 ```bash
-python3 "$QUANT_SKILL/scripts/report_humaneval_delta.py" --baseline-results "$BF16_JUDGMENTS" --quant-results "$QUANT_JUDGMENTS"
+python3 "$QUANT_SKILL/scripts/report_humaneval_delta.py" --baseline-reviews "$BF16_EVALSCOPE_REVIEWS" --quant-reviews "$QUANT_EVALSCOPE_REVIEWS"
 ```
 
 ## 7. examples 索引

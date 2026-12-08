@@ -204,14 +204,27 @@ python3 -m utils.torch_infer --model <产物目录> --no-dispatch
 
 量化交付必须完成 **OpenAI HumanEval 全量 164 题**，和同版本、同结构的 BF16 模型做配对比较。每题生成一条补全，通过该题全部单测即计为通过。掉点按百分比之差计算，**基线 pass@1 − 量化 pass@1 ≤ 1 个百分点**为达标，量化分数持平或提高也通过。按原始通过题数计算门槛。164 题中少通过 1 题达标，少通过 2 题超线。[HumanEval 官方评测说明](https://github.com/openai/human-eval#usage)
 
-1. 完成 §1–2 产物校验，记录基线与量化产物的身份。冻结题库文件及 SHA-256、源 tokenizer、原始代码补全 prompt、推理后端和版本、设备配置、停止串、生成长度和单题评分超时。沿用已验证的后端。默认每题一次 greedy 生成，生成上限 256 token，停止串沿用 `\nclass`、`\ndef`、`\n#`、`\nif`、`\nprint`。两侧与每轮复测使用同一口径。
-2. 分别运行 BF16 基线与量化候选并保存补全，JSONL 每行包含 `task_id` 和 `completion`，补全不含原始 prompt。可以复用已验证的 Transformers/Compressed Tensors 参考路径，以同一个源 tokenizer 调用 `lm_eval` 的 `HFLM.generate_until`。候选须按其权重与激活量化配置执行。动态 A8 时用模块配置与实际前向调用确认目标层执行了动态量化，并记录是参考路径还是推理引擎。两侧都能以同口径运行后再作比较。
-3. 用 HumanEval 判分器对两份补全执行官方单测。模型生成的代码只在独立、无网络、非特权、受资源限制的 CPU 沙箱中执行。题库与补全以只读方式提供，判分器的输出写入沙箱临时目录。先验证官方标准答案通过 164/164，再评两侧补全。使用相同单题超时，默认 3 秒并记录超时题数。[HumanEval 判分器](https://github.com/openai/human-eval)
-4. 用 Pilot 脚本核对双方都包含 164 道官方题的唯一判分结果，计算并记录通过题数、双方 pass@1、差值和验收结论。脚本接收官方判分结果 JSONL 或 gzip JSONL，每行含 `task_id` 和布尔型 `passed`。
+1. 完成 §1–2 产物校验。分别用目标推理引擎加载 BF16 和量化权重，提供 OpenAI 兼容的 Chat Completions 接口。冻结两侧模型身份、tokenizer、推理引擎版本、并行配置、聊天模板和思考模式，动态 A8 须核验实际内核。
+2. 用 **EvalScope 原生 `humaneval`** 生成答案和运行官方单测。两侧使用同一 EvalScope 版本、`openai_humaneval` 题集快照、生成配置和判分沙箱。每题只生成一次，正式验收不截取题集。模型代码在无网络、非特权、受资源限制的 CPU 沙箱中执行。以下示例使用支持 `--sandbox` 的 EvalScope 1.13.0，API URL 为服务的 `/v1` 根地址。 [EvalScope HumanEval](https://evalscope.readthedocs.io/en/v1.13.0/benchmarks/humaneval.html) · [EvalScope Docker 沙箱](https://evalscope.readthedocs.io/en/v1.13.0/user_guides/sandbox.html)
+3. 保留两次运行的配置、预测、逐题 reviews 和官方报告。确认两份报告均完成 164 题且无执行错误，再传入原生 `reviews/<model_id>/humaneval_openai_humaneval.jsonl`，由 Pilot 汇总双方通过题数和掉点。升级评测工具或更改配置时重跑 BF16 和候选。
+
+若高并发判分出现成批超时，保留已生成的答案，检查 CPU 沙箱资源。可在相同题库、解码配置和单题超时下，用 EvalScope 的 `--use-cache <原运行目录> --rerun-review --eval-batch-size 1` 重新判分。报告注明实际判分并发和超时题数。 [EvalScope 缓存与重判参数](https://evalscope.readthedocs.io/en/v1.13.0/get_started/parameters.html)
 
 ```bash
+run_humaneval() {
+  evalscope eval --eval-type openai_api --model "$1" --api-url "$2" \
+    --api-key "${EVALSCOPE_API_KEY:-EMPTY}" --datasets humaneval --dataset-dir "$HUMANEVAL_DATASET_DIR" \
+    --dataset-args '{"humaneval":{"subset_list":["openai_humaneval"],"few_shot_num":0,"shuffle":false}}' \
+    --generation-config '{"temperature":0.0,"top_p":1.0,"max_tokens":4096,"seed":42}' \
+    --sandbox '{"enabled":true,"engine":"docker","default_config":{"network_enabled":false,"privileged":false,"memory_limit":"512m","cpu_limit":1}}' \
+    --work-dir "$3"
+}
+run_humaneval "$BF16_MODEL_ID" "$BF16_API_URL" "$WORK/evalscope/bf16"
+run_humaneval "$QUANT_MODEL_ID" "$QUANT_API_URL" "$WORK/evalscope/quant"
+
+# 使用各次 EvalScope 日志中记录的实际 reviews 路径
 python3 "$QUANT_SKILL/scripts/report_humaneval_delta.py" \
-  --baseline-results "$BF16_JUDGMENTS" --quant-results "$QUANT_JUDGMENTS"
+  --baseline-reviews "$BF16_EVALSCOPE_REVIEWS" --quant-reviews "$QUANT_EVALSCOPE_REVIEWS"
 ```
 
 退出码 0 表示通过精度门槛，1 表示掉点超线，2 表示缺失题目或输入无效。超线按 `00` F 或 `05` 定位并用同口径复测。题库、后端或隔离判分受阻时标为待验证。报告保留量化覆盖角色汇总、生成设定、逐题结果、超时、数据版本及对应的产物路径。
