@@ -180,11 +180,16 @@ def pooled_distribution(log_probs):
 
 def score(args, header, read):
     total = count = n_traces = 0
-    with args.traces.open() as source, args.cache.open() as cache:
-        if json.loads(cache.readline()) != header:
+    checksum = hashlib.sha256()
+    with args.traces.open() as source, args.cache.open("rb") as cache:
+        first = cache.readline()
+        if json.loads(first) != header:
             raise ValueError("Teacher cache mismatch: check traces, protocol, teacher and top-K")
+        checksum.update(first)
         for tokens, start in traces(source):
-            teacher = json.loads(cache.readline())
+            line = cache.readline()
+            checksum.update(line)
+            teacher = json.loads(line)
             if len(teacher) != len(tokens) - start:
                 raise ValueError("Teacher cache position count mismatch")
             # Native vLLM returns all prompt positions in one prefill.
@@ -205,7 +210,9 @@ def score(args, header, read):
         if cache.readline():
             raise ValueError("Extra teacher cache records")
     return {**header, "candidate": args.served_model, "metric": "pooled_forward_kl_nats_per_token",
-            "mean_kl": max(0.0, total / count), "tokens": count, "traces": n_traces}
+            "mean_kl": max(0.0, total / count), "tokens": count, "traces": n_traces,
+            "teacher_cache_sha256": checksum.hexdigest(),
+            "scoring": {"block_size": args.block_size, "probe_k": args.probe_k, "vllm_compat": args.vllm_compat}}
 
 
 def main():

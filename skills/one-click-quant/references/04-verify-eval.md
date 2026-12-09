@@ -262,3 +262,29 @@ python3 "$KL" score   "${common[@]}" --endpoint "$QUANT_URL" --served-model "$CA
 SGLang 需支持输入 top-logprobs 和指定 ID 的输入 logprobs；按 `--block-size` 分块查询。支持 `prompt_logprob_token_ids` 的 vLLM 版本可在一次 prefill 中直接收集每个位置的教师 ID。旧版自动走兼容路径（插件有接口但未实现时可显式传 `--vllm-compat`），首次取候选前 K 个，缺失的教师 ID 以相同前缀追加该 ID，批量读取其真实 prompt logprob；可调大 `--probe-k` 减少补查，若缺失 ID 多，兼容路径的实际耗时可能明显增加。固定原始概率、关闭影响概率的 logits 处理器，测量实际 token 数及耗时。端点不返回所需概率、候选跑到浮点回退或无可比教师时，记下阻塞。对普通配方仍可直接做同口径 HumanEval；极致搜索缺少目标后端证据则标为待验证。
 
 在 KL 与客户目标的非劣候选上，用另一小组固定提示自由生成长答案，记录重复、截断、不能结束和输出退化，再对入围模型跑全量 HumanEval。主模型上的 KL 覆盖主模型 logits；草稿模块另测真实推测解码路径。报告注明缓存指纹、K、计分 token 数、KL、耗时、长生成检查及最终任务分数。[QDA 的候选评价与长生成检查](https://arxiv.org/html/2611.23388v1#S4.SS2)
+
+### 配对校准原始回答和 BF16 回答
+
+比较校准语料时，先用目标 tokenizer 准备训练侧的 JSONL。每行提供非空的 `prompt` 和 `original` token ID 数组。同一前缀用于原始回答和 BF16 生成回答，校准提示不进入 KL 留出或 HumanEval。
+
+```bash
+python3 "$QUANT_SKILL/scripts/pair_calibration_answers.py" \
+  --input "$CALIBRATION_TOKENS" --output "$PAIRED_CALIBRATION" \
+  --endpoint "$BF16_COMPLETIONS_BASE_URL" --served-model "$BF16_MODEL" \
+  --teacher-id "$BF16_REVISION"
+```
+
+服务使用支持返回原始 token ID 的 vLLM completions 接口。输出 `pairs` 中每条记录包含 `prompt`、`original`、`bf16`。两种回答裁到同一 token 长度，底层量化适配器分别拼接前缀和各自回答。保留输入与输出指纹、教师版本和 token 预算。调整校准回答来源时沿用同一配方、位宽和层范围。
+
+### 迭代候选清理
+
+用户授权清理后，先保存每轮配方、结果及保留决定，并结束淘汰候选的服务。按任务维护的实际路径显式传入已淘汰的权重和部署视图。当前最优、在跑或待验收的候选及下一轮复用的目录都加入保留名单。每项均可重复传入。保留日志和校准记录。
+
+```bash
+python3 "$QUANT_SKILL/scripts/prune_quant_candidates.py" --workspace "$RUN_DIR" \
+  --candidate-root "$CANDIDATE_ROOT" --candidate-root "$VIEW_ROOT" \
+  --keep "$BEST_MODEL" --keep "$BEST_VIEW" \
+  --discard "$RETIRED_MODEL" --discard "$RETIRED_VIEW" > "$CLEANUP_LOG"
+```
+
+脚本校验所有淘汰路径后再删除，仅处理候选根目录的直接子目录或部署软链接。保留权重与其部署视图引用的路径受保护。可以用 `--dry-run` 查看计划，重复执行时记录已不存在的目录。清理失败时保留当前最优并报告未清理的路径。
