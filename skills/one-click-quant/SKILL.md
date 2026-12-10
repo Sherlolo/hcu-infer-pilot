@@ -4,7 +4,7 @@ description: >-
   one-click-quant 仓库的一键量化使用指南，覆盖量化历史适配判定、Dense/MoE/超大模型链路、
   已适配方案菜单、客户自提评估、未适配推荐、llmc/examples/MoE-Quant 三类路径、
   模型准备、量化执行、preprocess（QuaRot/AWQ/Smooth 可开条件）、scheme 扩展、
-  量化覆盖汇总、HumanEval 验收（pass@1 掉点不超过 2 个百分点）、精度调优排查。
+  极致量化、逐层混合 W4A8/W8A8、教师轨迹 KL 快筛、量化覆盖汇总、HumanEval 验收（pass@1 掉点不超过 1 个百分点）、精度调优排查。
   当涉及 one-click-quant、新模型、未适配模型、已适配模型、量化方案推荐、客户自定义方案评估、
   模型量化方法推荐、method-model-map、preprocess 是否需要、main.py、llmc、examples、MoE-Quant、
   slimquant、--scheme、--alg、model_free_ptq、preprocess recipe、adapter、quant_templates.yaml、
@@ -27,6 +27,8 @@ description: >-
 4. 按用户指定或确认的方案执行。需要扩展时，在任务 checkout 主动实现并先做冒烟，再全量生成权重。未适配 >500 GB 按 `00` 的超大规则。
 
 
+允许 W4A8/W8A8 混合且选择极致量化时，按 [22 §9](references/22-auto-quantize.md) 盘点遗漏角色、生成精确逐模块目标、核对目标后端。目标海光设备与负载具备时按 [22 §10](references/22-auto-quantize.md) 复用 Prof 热点、实测 GEMM 并细化原生 ILP。多候选按 [04 §3.4](references/04-verify-eval.md) 用同前缀教师 KL 快筛，入围产物再做 HumanEval。
+
 ## 执行
 
 1. [01-env-docker.md](references/01-env-docker.md) — 环境 / 镜像 / 依赖
@@ -46,7 +48,7 @@ description: >-
 ## 知识
 
 - `--analysis`（事后敏感层诊断）→ [20-analysis.md](references/20-analysis.md)
-- **AutoQuantize**（事前 INT4/INT8 位宽计划）→ [22-auto-quantize.md](references/22-auto-quantize.md)
+- **AutoQuantize**（新模型加载与 EP 适配、INT4/INT8 位宽计划）→ [22-auto-quantize.md](references/22-auto-quantize.md)
 - 易误读边界 → [experiences.md](references/experiences.md)
 
 ## 不负责 / 去向
@@ -56,9 +58,9 @@ description: >-
 | 适配判定、方案菜单、新模型选型与量化工程扩展（`00`） | 执行仓库以外的上游框架维护 |
 | 可执行命令与 scheme/alg 选择 | 集群调度、HF 账号、模型下载 |
 | preprocess / MoE-Quant / scheme 扩展点 | 评测平台、推理服务运维 |
-| 产物契约和 HumanEval 验收（相对 BF16 基线掉点 ≤ 2 个百分点，见 `04`） | 「可行方案」≠ 自动精度合格 |
+| 产物契约和 HumanEval 验收（相对 BF16 基线掉点 ≤ 1 个百分点，见 `04`） | 「可行方案」≠ 自动精度合格 |
 | 量化覆盖汇总（角色表及按需明细，见 `04` §2.1） | 匹配评分阶段的权重覆盖预测 |
-| AutoQuantize 计划生成 → `plan_to_scheme.py` → 按 `autoquantize_scheme.json` 量化（`22`） | 把 plan / Top-10 当已量化产物；跳过 scheme 转换；未注册 EP 却开 `--parallel ep` |
+| AutoQuantize 计划生成 → `plan_to_scheme.py` → 普通角色方案或极致模式精确模块组（`22`） | 把 plan / Top-10 当已量化产物；跳过 scheme 转换；未注册 EP 却开 `--parallel ep` |
 | 三类路径：llmc / examples / MoE-Quant；Dense·MoE·超大链路（`00`/`03`） | SlimQuant；超大走 llmc；Dense 超大强制量化 |
 
 ## 硬门禁（不满足即停）
@@ -70,7 +72,7 @@ description: >-
 - [ ] 改 preprocess 前：`python3 ./skills/scripts/check_recipe.py <recipe>` 退出码 0
       （`<recipe>` = `preprocess/recipes/` 下本模型文件）；transform 须满足 `10` 可开条件
 - [ ] 交付达标量化模型前，`check_artifact.py` 退出码为 0，并逐项校验请求对应的权重粒度、量化范围和保留层（`04` §1–2）。
-- [ ] 量化交付必须完成 `04` §3.2，报告 HumanEval 双方通过题数、pass@1 和百分点差值。**掉点 ≤ 2 个百分点**才算达标。无可比实测结果时状态为待验证。preprocess 浮点中间产物按 `10` 校验。
+- [ ] 量化交付必须完成 `04` §3.2，报告 HumanEval 双方通过题数、pass@1 和百分点差值。**掉点 ≤ 1 个百分点**才算达标。无可比实测结果时状态为待验证。preprocess 浮点中间产物按 `10` 校验。
 - [ ] `--lm-eval` 前：`HF_DATASETS_CACHE`（默认 `./datasets`）下有本仓库 `lm_eval` 封装所需离线缓存
       （诊断流程见 `04` §3.3。此为仓库封装限制，非通用评测规范）
 
@@ -93,15 +95,15 @@ description: >-
 
 - [ ] 已完成 `00` 取证 + 适配结论（历史）+ Dense/MoE/超大分支 + 阶段 D（匹配度列表或历史菜单）
 - [ ] 用户已指定或确认具体方案，或明确授权 Agent 代选。涉及不同交付结果的方案取舍已明确。
-- [ ] 模型路径和配置有效，具备可比浮点基线、HumanEval 题库、评测后端和隔离评分环境。已有入口可执行。新入口先实现并通过冒烟，再全量运行。
+- [ ] 模型路径和配置有效，具备可比浮点基线、EvalScope、HumanEval 题库、目标推理后端和隔离评分环境。先通过冒烟，再全量运行。
 - [ ] 产物盘空间充足（约源权重规模）
 
 - [ ] 量化报告已包含 `04` §2.1 的角色级覆盖汇总。按需提供全量明细路径。
 
 ## 通过 / 失败
 
-- **达标**。最终产物校验通过，并且 `04` §3.2 的实测 **HumanEval pass@1 掉点 ≤ 2 个百分点**。
-- **未达标**。实测 HumanEval pass@1 掉点超过 2 个百分点，按 `00` F 或 `05` 定位并复测。
+- **达标**。最终产物校验通过，并且 `04` §3.2 的实测 **HumanEval pass@1 掉点 ≤ 1 个百分点**。
+- **未达标**。实测 HumanEval pass@1 掉点超过 1 个百分点，按 `00` F 或 `05` 定位并复测。
 - **待验证**。评测条件缺失或执行受阻，记录候选权重和具体阻塞。
 - **preprocess 通过**。命令退出码为 0，产出浮点权重且没有量化配置键（`10`）。
 - 命令失败时记录命令、退出码和错误摘要，按对应分支处理。
@@ -114,10 +116,10 @@ python3 ./skills/scripts/check_recipe.py preprocess/recipes/<recipe>   # ls 该�
 python3 ./skills/scripts/check_artifact.py <产物目录> --expect-quant-method <期望值>
 python3 "$QUANT_SKILL/scripts/report_quant_coverage.py" --src "$SOURCE_MODEL" --artifact "$QUANT_MODEL"
 python3 tools/model_xray.py --input_dir <模型目录> --output_dir <输出目录>   # 必须显式 --output_dir
-python3 "$QUANT_SKILL/scripts/report_humaneval_delta.py" --baseline-results "$BF16_JUDGMENTS" --quant-results "$QUANT_JUDGMENTS"
+python3 "$QUANT_SKILL/scripts/report_humaneval_delta.py" --baseline-reviews "$BF16_EVALSCOPE_REVIEWS" --quant-reviews "$QUANT_EVALSCOPE_REVIEWS"
 python3 ./skills/scripts/plan_to_scheme.py --plan <autoquantize_plan.json> --out <autoquantize_scheme.json>
 python3 ./skills/scripts/score_quant_methods.py --model <HF目录> --quant-root <执行工程> [--target auto|fp8|int8|w4|w4a8]
 ```
-`model_xray` 无非零退出码语义，读其 JSON。`<期望值>` 对照 `04` §1.1（多为 `compressed-tensors`）。AutoQuantize 每次跑完须生成 scheme（`22` §6）。
+`model_xray` 无非零退出码语义，读其 JSON。`<期望值>` 对照 `04` §1.1（多为 `compressed-tensors`）。AutoQuantize 普通角色方案见 `22` §6，极致模式逐模块精确目标见 §9。
 `score_quant_methods`：工程匹配度；改分见 `07`；推荐阶段按 `06` 展示。
 `report_quant_coverage` 在产物校验后运行（`04` §2.1），默认按角色汇总和按需导出全量明细。
