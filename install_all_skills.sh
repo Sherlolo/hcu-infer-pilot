@@ -35,6 +35,8 @@ KERNELPILOT_ROOT="${REPO_ROOT}/skills/lightop-skills"
 
 REGULAR_SKILLS=(
   "llm-serving-auto-benchmark|${REPO_ROOT}/skills/llm-serving-auto-benchmark"
+  "inference-perf-run|${REPO_ROOT}/skills/inference-perf-run"
+  "inference-perf-fill|${REPO_ROOT}/skills/inference-perf-fill"
   "llm-torch-profiler-analysis|${REPO_ROOT}/skills/llm-torch-profiler-analysis"
   "model-architecture-diagram|${REPO_ROOT}/skills/model-architecture-diagram"
   "model-compute-simulation|${REPO_ROOT}/skills/model-compute-simulation"
@@ -82,6 +84,8 @@ Options:
 
 Installed skills:
   llm-serving-auto-benchmark
+  inference-perf-run
+  inference-perf-fill
   llm-torch-profiler-analysis
   model-architecture-diagram
   model-compute-simulation
@@ -132,6 +136,8 @@ resolve_repo_root() {
 
   REGULAR_SKILLS=(
     "llm-serving-auto-benchmark|${REPO_ROOT}/skills/llm-serving-auto-benchmark"
+    "inference-perf-run|${REPO_ROOT}/skills/inference-perf-run"
+    "inference-perf-fill|${REPO_ROOT}/skills/inference-perf-fill"
     "llm-torch-profiler-analysis|${REPO_ROOT}/skills/llm-torch-profiler-analysis"
     "model-architecture-diagram|${REPO_ROOT}/skills/model-architecture-diagram"
     "model-compute-simulation|${REPO_ROOT}/skills/model-compute-simulation"
