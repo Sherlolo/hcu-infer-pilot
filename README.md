@@ -23,11 +23,13 @@
 
 ## Skills 总览
 
-下表汇总当前仓库的 **25 个独立 Skill / 知识入口**，以及安装脚本引用的 **6 个 Humanize 辅助 Skill**。名称链接指向对应使用说明；子模块辅助技能需先初始化 `skills/lightop-skills`。下方保留常用技能的详细说明和提示词示例。
+下表汇总当前仓库的 **27 个独立 Skill / 知识入口**，以及安装脚本引用的 **6 个 Humanize 辅助 Skill**。名称链接指向对应使用说明；子模块辅助技能需先初始化 `skills/lightop-skills`。下方保留常用技能的详细说明和提示词示例。
 
 | 类别 | Skill / 入口 | 大概功能 | 主要产物或适用场景 |
 | --- | --- | --- | --- |
 | 模型服务 | [llm-serving-auto-benchmark](skills/llm-serving-auto-benchmark/SKILL.md) | 在相同模型、负载、卡数与 SLA 下比较 SGLang、vLLM、TensorRT-LLM 等框架的部署参数与性能。 | 候选启动命令、参数检查、benchmark 对比及失败记录。 |
+| 模型服务 | [inference-perf-run](skills/inference-perf-run/SKILL.md) | 按已有 SGLang 或 vLLM 启动脚本，测试固定并发档位的 IFB、Prefill 或 Decode。 | 每个模型一份 Excel，附测试计划、原始结果和审计记录。 |
+| 结果核验 | [inference-perf-fill](skills/inference-perf-fill/SKILL.md) | 离线核验已有推理测试结果，按吞吐和时延门槛选档，或从合并明细重新导出。 | 含性能总表、明细及来源链接的 Excel。 |
 | 模型服务 | [sglang-prod-incident-triage](skills/sglang-prod-incident-triage/SKILL.md) | 按现场采集、请求回放、工具升级的顺序诊断服务异常。 | 健康检查、排队、超时、hang、crash、输出及 PD/EP/HiCache 问题的诊断证据。 |
 | 模型优化 | [sglang-sota-humanize-loop](skills/sglang-sota-humanize-loop/SKILL.md) | 组织公平 benchmark、领先框架 Prof 对比、SGLang patch 与 Humanize/RLCR 模型级迭代。 | 一个模型的性能差距、修复与复测闭环；需要实际运行环境。 |
 | Prof 分析 | [llm-torch-profiler-analysis](skills/llm-torch-profiler-analysis/SKILL.md) | 分析已有 torch.profiler trace，或驱动在线服务分阶段采集。 | kernel、overlap、fusion、空泡和源码关联报告；支持 SGLang、vLLM、TensorRT-LLM 的相应采集条件。 |
@@ -59,7 +61,7 @@
 | 计划（子模块） | [humanize-refine-plan](skills/lightop-skills) | 复核并细化已有计划。 | 修订后的步骤、约束和验证安排。 |
 | 迭代复核（子模块） | [humanize-rlcr](skills/lightop-skills) | 组织 Humanize/RLCR 实施与复核循环。 | 有检查和停止规则的迭代记录。 |
 
-**安装覆盖说明：** 当前 `install_all_skills.sh` 注册了 23 个安装项，并不自动安装表中所有独立目录。`gemm-tuning`、`one-click-quant` 及六个 `kernel-*` 入口可按“方式二”单独安装。本仓已有独立版本的 `lightop-kernel-knowledge`、`lightop-kernel-agent-loop` 和 `dcu-profiler-report`，但一键安装器目前仍从 `lightop-skills` 子模块或其 Humanize 运行时取对应内容；使用时核对实际安装来源，不能将它们视为同一版本。两个历史知识目录的 frontmatter 均使用 `model-pr-history-knowledge`，引用时同时说明目录，以免混淆社区 PR 与本地 fork 历史。
+**安装覆盖说明：** 当前 `install_all_skills.sh` 注册了 25 个安装项，并不自动安装表中所有独立目录。`gemm-tuning`、`one-click-quant` 及六个 `kernel-*` 入口可按“方式二”单独安装。本仓已有独立版本的 `lightop-kernel-knowledge`、`lightop-kernel-agent-loop` 和 `dcu-profiler-report`，但一键安装器目前仍从 `lightop-skills` 子模块或其 Humanize 运行时取对应内容；使用时核对实际安装来源，不能将它们视为同一版本。两个历史知识目录的 frontmatter 均使用 `model-pr-history-knowledge`，引用时同时说明目录，以免混淆社区 PR 与本地 fork 历史。
 
 ### 1. `llm-serving-auto-benchmark`
 
@@ -304,6 +306,25 @@ $hipblaslt-rocblas-tuning
 未经确认不要覆盖系统库、占用 GPU 或启动服务。
 ```
 
+### 13. `inference-perf-run`
+
+给定单个模型的前台启动脚本，先预览测试计划，再按授权执行。默认并发为 `1,2,4,8,12,16,20,24,28,32`，每档发出并完成 `5 × 并发` 个正式请求。默认输入 128K，Prefill 输出 1 token，IFB 和 Decode 输出 1024 token。详见[测试阶段和参数](skills/inference-perf-run/reference/benchmark.md)。
+
+```text
+$inference-perf-run
+使用 /path/to/serve.sh，只测普通 SGLang 服务的在线首 token，目标 KV 缓存命中率 90%。
+跑默认十档，报告逐档实际命中率并导出 Excel。
+```
+
+### 14. `inference-perf-fill`
+
+从同一轮的原始结果复核请求和指标。Prefill 取新增输入吞吐最高档。Decode 分别在平均 TPOT 严格小于 20、30、50 ms 的档位中选输出吞吐最高档。IFB 独立汇总。重导已有合并结果时无需启动模型。详见[核验与导出规则](skills/inference-perf-fill/reference/reporting.md)。
+
+```text
+$inference-perf-fill
+核对 /path/to/run 下的 manifest.json 和原始响应，每个模型返回一份含总表和明细的 Excel。
+```
+
 ## 安装方式
 
 ### 方式一：使用一键安装脚本（推荐）
@@ -370,6 +391,8 @@ git submodule update --init --recursive
 脚本会安装本仓库维护的主 skills：
 
 - `llm-serving-auto-benchmark`
+- `inference-perf-run`
+- `inference-perf-fill`
 - `llm-torch-profiler-analysis`
 - `model-architecture-diagram`
 - `model-compute-simulation`
@@ -409,6 +432,12 @@ cp -a /path/to/DCU-Infer-Pilot/skills/hcu-aiter-moe-tuning ~/.codex/skills/
 cp -a /path/to/DCU-Infer-Pilot/skills/hipblaslt-rocblas-tuning ~/.codex/skills/
 ```
 
+推理测试和离线核验共用脚本。手动安装时，将同一版本的两个目录放到同一级，保留 Excel 模板和[离线依赖](skills/inference-perf-fill/assets/README.md)。
+
+```bash
+cp -a /path/to/DCU-Infer-Pilot/skills/inference-perf-run /path/to/DCU-Infer-Pilot/skills/inference-perf-fill ~/.codex/skills/
+```
+
 对知识库型内容，也可以按需一并复制：
 
 ```bash
@@ -439,6 +468,8 @@ cd DCU-Infer-Pilot
 
 ```text
 $llm-serving-auto-benchmark ...
+$inference-perf-run ...
+$inference-perf-fill ...
 $llm-torch-profiler-analysis ...
 $sglang-prod-incident-triage ...
 $hcu-aiter-moe-tuning ...
@@ -447,7 +478,8 @@ $hipblaslt-rocblas-tuning ...
 
 一般建议你一次只触发一个主 skill，再让它调用需要的历史知识库或辅助技能。比如：
 
-- 做 benchmark 时，优先用 `llm-serving-auto-benchmark`
+- 跨框架比较部署参数时使用 `llm-serving-auto-benchmark`
+- 按指定启动脚本测固定档位时使用 `inference-perf-run`，已有数据需要复核或重导时使用 `inference-perf-fill`
 - 看 trace 时，优先用 `llm-torch-profiler-analysis`
 - 排查线上问题时，优先用 `sglang-prod-incident-triage`
 - 做 SGLang 持续优化时，优先用 `sglang-sota-humanize-loop`
@@ -459,6 +491,7 @@ $hipblaslt-rocblas-tuning ...
 仓库里还带有回归测试和重建脚本，用来保证 skill 文档、查询逻辑和结果格式稳定：
 
 - `tests/`：基础回归测试
+- `python3 -m pytest tests/inference_perf` 在本机使用模拟服务和临时目录验证测试与导出流程，无需模型权重或加速卡。
 - `tools/rebuild_model_pr_history_from_git.py`：重建社区 PR 历史
 - `tools/rebuild_model_pr_hg_history_from_local_git.py`：重建本地提交历史
 
