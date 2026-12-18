@@ -1,7 +1,7 @@
 # 阶段4 产物校验与评测
 
-> 顺序为**产物契约 → 张量 dtype → 量化覆盖呈现（§2.1）→ HumanEval 验收**。产物校验通过后做评测。
-> 验收要求为相对 BF16 基线的 HumanEval `pass@1` 掉点 **≤ 2 个百分点**（§3.2）。定位掉点用 `--analysis`（`20` / `05`）。
+> 顺序为**产物契约 → 张量 dtype → 量化覆盖呈现（§2.1）→ 多候选 KL 快筛（§3.4）→ 入围产物 HumanEval 验收**。产物校验通过后做评测。
+> 验收要求为相对 BF16 基线的 HumanEval `pass@1` 掉点 **≤ 1 个百分点**（§3.2）。定位掉点用 `--analysis`（`20` / `05`）。
 
 ## 1. 产物契约（目录级）
 
@@ -123,7 +123,7 @@ python3 tools/model_xray.py --input_dir <产物目录> --output_dir <xray输出�
 判据：
 
 - 该量化的层：权重 dtype 是 int8 / fp8 / int32-packed，且**必有配对 scale**
-- 不该量化的层（`modules_to_not_convert` / `ignore` / `targets` 之外，以及所有 `*norm`、`embed_tokens`、`lm_head`）：仍是 bf16
+- 不该量化的层（`modules_to_not_convert` / `ignore` / `targets` 之外，以及本次配方保护的 norm、embedding 或输出头）：仍是 bf16
 - 不存在残留 `weight_scale_inv`（block FP8 源格式痕迹，说明解包没做干净）
 - MoE 的 K 维是否减半：int8 packed → K/2；int32 packed → K/8；纯 INT8 → K 不变。**用 `weight_shape` 或已知 `intermediate_size` 交叉验证**
 - fused 3D int8 + scale 若出现在产物里，按三条不变式验收即可，并以该路径文档/脚本为准，不要凭键名形态猜路线
@@ -202,16 +202,29 @@ python3 -m utils.torch_infer --model <产物目录> --no-dispatch
 
 ### 3.2 HumanEval pass@1 验收
 
-量化交付必须完成 **OpenAI HumanEval 全量 164 题**，和同版本、同结构的 BF16 模型做配对比较。每题生成一条补全，通过该题全部单测即计为通过。掉点按百分比之差计算，**基线 pass@1 − 量化 pass@1 ≤ 2 个百分点**为达标，量化分数持平或提高也通过。按原始通过题数计算门槛。164 题中少通过 3 题达标，少通过 4 题超线。[HumanEval 官方评测说明](https://github.com/openai/human-eval#usage)
+量化交付必须完成 **OpenAI HumanEval 全量 164 题**，和同版本、同结构的 BF16 模型做配对比较。每题生成一条补全，通过该题全部单测即计为通过。掉点按百分比之差计算，**基线 pass@1 − 量化 pass@1 ≤ 1 个百分点**为达标，量化分数持平或提高也通过。按原始通过题数计算门槛。164 题中少通过 1 题达标，少通过 2 题超线。[HumanEval 官方评测说明](https://github.com/openai/human-eval#usage)
 
-1. 完成 §1–2 产物校验，记录基线与量化产物的身份。冻结题库文件及 SHA-256、源 tokenizer、原始代码补全 prompt、推理后端和版本、设备配置、停止串、生成长度和单题评分超时。沿用已验证的后端。默认每题一次 greedy 生成，生成上限 256 token，停止串沿用 `\nclass`、`\ndef`、`\n#`、`\nif`、`\nprint`。两侧与每轮复测使用同一口径。
-2. 分别运行 BF16 基线与量化候选并保存补全，JSONL 每行包含 `task_id` 和 `completion`，补全不含原始 prompt。可以复用已验证的 Transformers/Compressed Tensors 参考路径，以同一个源 tokenizer 调用 `lm_eval` 的 `HFLM.generate_until`。候选须按其权重与激活量化配置执行。动态 A8 时用模块配置与实际前向调用确认目标层执行了动态量化，并记录是参考路径还是推理引擎。两侧都能以同口径运行后再作比较。
-3. 用 HumanEval 判分器对两份补全执行官方单测。模型生成的代码只在独立、无网络、非特权、受资源限制的 CPU 沙箱中执行。题库与补全以只读方式提供，判分器的输出写入沙箱临时目录。先验证官方标准答案通过 164/164，再评两侧补全。使用相同单题超时，默认 3 秒并记录超时题数。[HumanEval 判分器](https://github.com/openai/human-eval)
-4. 用 Pilot 脚本核对双方都包含 164 道官方题的唯一判分结果，计算并记录通过题数、双方 pass@1、差值和验收结论。脚本接收官方判分结果 JSONL 或 gzip JSONL，每行含 `task_id` 和布尔型 `passed`。
+1. 完成 §1–2 产物校验。分别用目标推理引擎加载 BF16 和量化权重，提供 OpenAI 兼容的 Chat Completions 接口。冻结两侧模型身份、tokenizer、推理引擎版本、并行配置、聊天模板和思考模式，动态 A8 须核验实际内核。
+2. 用 **EvalScope 原生 `humaneval`** 生成答案和运行官方单测。两侧使用同一 EvalScope 版本、`openai_humaneval` 题集快照、生成配置和判分沙箱。每题只生成一次，正式验收不截取题集。模型代码在无网络、非特权、受资源限制的 CPU 沙箱中执行。以下示例使用支持 `--sandbox` 的 EvalScope 1.13.0，API URL 为服务的 `/v1` 根地址。 [EvalScope HumanEval](https://evalscope.readthedocs.io/en/v1.13.0/benchmarks/humaneval.html) · [EvalScope Docker 沙箱](https://evalscope.readthedocs.io/en/v1.13.0/user_guides/sandbox.html)
+3. 保留两次运行的配置、预测、逐题 reviews 和官方报告。确认两份报告均完成 164 题且无执行错误，再传入原生 `reviews/<model_id>/humaneval_openai_humaneval.jsonl`，由 Pilot 汇总双方通过题数和掉点。升级评测工具或更改配置时重跑 BF16 和候选。
+
+若高并发判分出现成批超时，保留已生成的答案，检查 CPU 沙箱资源。可在相同题库、解码配置和单题超时下，用 EvalScope 的 `--use-cache <原运行目录> --rerun-review --eval-batch-size 1` 重新判分。报告注明实际判分并发和超时题数。 [EvalScope 缓存与重判参数](https://evalscope.readthedocs.io/en/v1.13.0/get_started/parameters.html)
 
 ```bash
+run_humaneval() {
+  evalscope eval --eval-type openai_api --model "$1" --api-url "$2" \
+    --api-key "${EVALSCOPE_API_KEY:-EMPTY}" --datasets humaneval --dataset-dir "$HUMANEVAL_DATASET_DIR" \
+    --dataset-args '{"humaneval":{"subset_list":["openai_humaneval"],"few_shot_num":0,"shuffle":false}}' \
+    --generation-config '{"temperature":0.0,"top_p":1.0,"max_tokens":4096,"seed":42}' \
+    --sandbox '{"enabled":true,"engine":"docker","default_config":{"network_enabled":false,"privileged":false,"memory_limit":"512m","cpu_limit":1}}' \
+    --work-dir "$3"
+}
+run_humaneval "$BF16_MODEL_ID" "$BF16_API_URL" "$WORK/evalscope/bf16"
+run_humaneval "$QUANT_MODEL_ID" "$QUANT_API_URL" "$WORK/evalscope/quant"
+
+# 使用各次 EvalScope 日志中记录的实际 reviews 路径
 python3 "$QUANT_SKILL/scripts/report_humaneval_delta.py" \
-  --baseline-results "$BF16_JUDGMENTS" --quant-results "$QUANT_JUDGMENTS"
+  --baseline-reviews "$BF16_EVALSCOPE_REVIEWS" --quant-reviews "$QUANT_EVALSCOPE_REVIEWS"
 ```
 
 退出码 0 表示通过精度门槛，1 表示掉点超线，2 表示缺失题目或输入无效。超线按 `00` F 或 `05` 定位并用同口径复测。题库、后端或隔离判分受阻时标为待验证。报告保留量化覆盖角色汇总、生成设定、逐题结果、超时、数据版本及对应的产物路径。
@@ -230,3 +243,48 @@ python3 "$QUANT_SKILL/scripts/report_ppl_delta.py" --baseline-ppl "$PPL_B" --qua
 
 - 基线使用同版本、同结构、同层数的 BF16 源权重。mini 冒烟只能比较自己的同结构基线。
 - 复用历史基线时，核对模型、题库、prompt、采样、后端和评分设置一致。评测路径改变后，重新跑两侧。
+
+### 3.4 固定轨迹的 KL 快筛
+
+多候选搜索中，先对每个真实打包产物测输出分布，再让入围产物跑 §3.2。单个指定配方可直接验收。使用与 PTQ 校准、选层诊断及最终 HumanEval 分开的代表性提示，让同版本 BF16 教师生成一次回答。用生成时的原始 prompt ID 和输出 ID 拼接成 JSONL，每条形如 `{"token_ids":[18,21,37,41],"score_start":2}`，这里从下标 2 的第一个回答 token 开始评分。保留模板、特殊 token 和完整上下文。避免从生成文本重新分词。锁定轨迹哈希、教师权重指纹、词表及 ID 映射、软件版本、TP、长度和原始 logprobs 设置。BF16_REVISION 使用固定快照提交或已校验的分片 SHA256 清单摘要。PROTOCOL_HASH 取 tokenizer 文件哈希、模板、引擎版本、设备/TP 和运行参数清单的 SHA256。SGLang 对照服务配置取值，并锁定版本和模型路径，评分期间禁止热切换。不同候选复用同一份轨迹与缓存。
+
+在目标海光推理环境中执行。下面的两个服务也可在同一卡上先后启动。对 vLLM 可将两处 `--endpoint URL` 换成 `--vllm --engine-options '{"tensor_parallel_size":4}'`（TP 按现场替换），直接加载各自的模型。Python ≥ 3.10。
+
+```bash
+KL="$QUANT_SKILL/scripts/score_trace_kl.py"
+common=(--traces "$TRACES" --cache "$TEACHER_CACHE" --teacher-model "$BF16_MODEL" --teacher-id "$BF16_REVISION" --protocol-id "$PROTOCOL_HASH")
+python3 "$KL" teacher "${common[@]}" --endpoint "$BF16_URL" --served-model "$BF16_MODEL"
+python3 "$KL" score   "${common[@]}" --endpoint "$QUANT_URL" --served-model "$CANDIDATE"
+```
+
+按教师强制方式在同一前缀预测下一个 token。默认取教师概率最高的 128 个 ID，候选查询这些 ID 的原始 logprob，剩余词表合为一桶。尾桶设置 `1e-7` 的数值下限并重新归一化。每个位置计算 `Σ p × (log p − log q)`，对全部有效回答 token 等权平均，单位 nat/token。数值越低，候选在这批前缀上越接近教师。只比较同协议的结果，无通用 KL 及格线。教师自比应接近 0，先用短轨迹核对位置、服务身份和分布再批量评分。
+
+SGLang 需支持输入 top-logprobs 和指定 ID 的输入 logprobs；按 `--block-size` 分块查询。支持 `prompt_logprob_token_ids` 的 vLLM 版本可在一次 prefill 中直接收集每个位置的教师 ID。旧版自动走兼容路径（插件有接口但未实现时可显式传 `--vllm-compat`），首次取候选前 K 个，缺失的教师 ID 以相同前缀追加该 ID，批量读取其真实 prompt logprob；可调大 `--probe-k` 减少补查，若缺失 ID 多，兼容路径的实际耗时可能明显增加。固定原始概率、关闭影响概率的 logits 处理器，测量实际 token 数及耗时。端点不返回所需概率、候选跑到浮点回退或无可比教师时，记下阻塞。对普通配方仍可直接做同口径 HumanEval；极致搜索缺少目标后端证据则标为待验证。
+
+在 KL 与客户目标的非劣候选上，用另一小组固定提示自由生成长答案，记录重复、截断、不能结束和输出退化，再对入围模型跑全量 HumanEval。主模型上的 KL 覆盖主模型 logits；草稿模块另测真实推测解码路径。报告注明缓存指纹、K、计分 token 数、KL、耗时、长生成检查及最终任务分数。[QDA 的候选评价与长生成检查](https://arxiv.org/html/2611.23388v1#S4.SS2)
+
+### 配对校准原始回答和 BF16 回答
+
+比较校准语料时，先用目标 tokenizer 准备训练侧的 JSONL。每行提供非空的 `prompt` 和 `original` token ID 数组。同一前缀用于原始回答和 BF16 生成回答，校准提示不进入 KL 留出或 HumanEval。
+
+```bash
+python3 "$QUANT_SKILL/scripts/pair_calibration_answers.py" \
+  --input "$CALIBRATION_TOKENS" --output "$PAIRED_CALIBRATION" \
+  --endpoint "$BF16_COMPLETIONS_BASE_URL" --served-model "$BF16_MODEL" \
+  --teacher-id "$BF16_REVISION"
+```
+
+服务使用支持返回原始 token ID 的 vLLM completions 接口。输出 `pairs` 中每条记录包含 `prompt`、`original`、`bf16`。两种回答裁到同一 token 长度，底层量化适配器分别拼接前缀和各自回答。保留输入与输出指纹、教师版本和 token 预算。调整校准回答来源时沿用同一配方、位宽和层范围。
+
+### 迭代候选清理
+
+用户授权清理后，先保存每轮配方、结果及保留决定，并结束淘汰候选的服务。按任务维护的实际路径显式传入已淘汰的权重和部署视图。当前最优、在跑或待验收的候选及下一轮复用的目录都加入保留名单。每项均可重复传入。保留日志和校准记录。
+
+```bash
+python3 "$QUANT_SKILL/scripts/prune_quant_candidates.py" --workspace "$RUN_DIR" \
+  --candidate-root "$CANDIDATE_ROOT" --candidate-root "$VIEW_ROOT" \
+  --keep "$BEST_MODEL" --keep "$BEST_VIEW" \
+  --discard "$RETIRED_MODEL" --discard "$RETIRED_VIEW" > "$CLEANUP_LOG"
+```
+
+脚本校验所有淘汰路径后再删除，仅处理候选根目录的直接子目录或部署软链接。保留权重与其部署视图引用的路径受保护。可以用 `--dry-run` 查看计划，重复执行时记录已不存在的目录。清理失败时保留当前最优并报告未清理的路径。

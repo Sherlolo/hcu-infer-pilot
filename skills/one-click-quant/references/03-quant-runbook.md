@@ -166,11 +166,11 @@ MoE-Quant 侧的 `--ignore` / `--force_int8` 见 `13-ext-moe-quant.md` §3，与
 
 ## 6. 跑完立刻做什么
 
-量化交付顺序为产物契约与 dtype 校验（`04` §1–2），再完成精度对比（`04` §3.2）。产物校验通过且 HumanEval pass@1 相对 BF16 掉点 **≤ 2 个百分点**才算达标。
+量化交付顺序为产物契约与 dtype 校验（`04` §1–2），再完成精度对比（`04` §3.2）。产物校验通过且 HumanEval pass@1 相对 BF16 掉点 **≤ 1 个百分点**才算达标。
 方案与产物 dtype 不符时，回查 `--ignore` 与 `targets`。HumanEval 掉点超线时按 `00` F1/F2 升级。
 
 ```bash
-python3 "$QUANT_SKILL/scripts/report_humaneval_delta.py" --baseline-results "$BF16_JUDGMENTS" --quant-results "$QUANT_JUDGMENTS"
+python3 "$QUANT_SKILL/scripts/report_humaneval_delta.py" --baseline-reviews "$BF16_EVALSCOPE_REVIEWS" --quant-reviews "$QUANT_EVALSCOPE_REVIEWS"
 ```
 
 ## 7. examples 索引
