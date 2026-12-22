@@ -209,6 +209,29 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(native_bench.build_command(args)[-2:], ["--ready-check-timeout-sec", "0"])
             self.assertNotIn("--ready-check-timeout-sec", native_bench.build_command(smoke))
 
+    def test_vllm_local_tokenizer_compat_only_when_needed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model = Path(tmp)
+            compat = model / "tokenizer-compat"
+            compat.mkdir()
+            args = native_bench.parse_args(self.cli("vllm", "Decode", "--model", model.as_posix()))
+            command = native_bench.build_command(args)
+            help_text = " ".join(command) + " --tokenizer --ready-check-timeout-sec"
+            ready = ["--ready-check-timeout-sec", "0"]
+            with patch.object(native_bench, "client_help", return_value=help_text):
+                args.execute = True
+                self.assertEqual(native_bench.build_command(args), command + ready)
+                (compat / "tokenizer.json").touch()
+                self.assertEqual(native_bench.build_command(args), command + ["--tokenizer", compat.as_posix()] + ready)
+                args.tokenizer = "explicit"
+                self.assertEqual(native_bench.build_command(args), command + ["--tokenizer", "explicit"] + ready)
+                args.tokenizer = None
+                args.execute = False
+                self.assertEqual(native_bench.build_command(args), command)
+                (model / "tokenizer.json").touch()
+                args.execute = True
+                self.assertEqual(native_bench.build_command(args), command + ready)
+
     def test_null_context_must_match_the_target_model(self):
         cfg = dict(config("sglang", "Decode"), context_length=None)
         for entry, accepted in (({"id": "test", "max_model_len": 136}, True),

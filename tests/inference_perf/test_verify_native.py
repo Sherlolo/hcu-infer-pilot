@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "inference-perf-fill" / "scripts"))
 from collect_suite import collect, read_suite
-from verify_native import native_tools
+from verify_native import check_command, native_tools
 
 
 def write(path, payload):
@@ -63,6 +63,20 @@ def fixture(root, framework="sglang", stage="Decode"):
 
 
 class VerifyNativeTests(unittest.TestCase):
+    def test_compat_tokenizer_replay_is_lexical_and_model_scoped(self):
+        native, _, _ = native_tools()
+        args = native.parse_args(["--framework", "vllm", "--kind", "Decode", "--model", "/remote/model",
+                                  "--url", "http://localhost:8000", "--concurrency", "2", "--out", "c2"])
+        cmd = native.build_command(args)
+        ready = ["--ready-check-timeout-sec", "0"]
+        with patch.object(Path, "stat", side_effect=AssertionError("offline replay accessed the model")):
+            check_command(native, args, cmd + ["--tokenizer", "/remote/model/tokenizer-compat"] + ready,
+                          "c2/result.json")
+            for override in (["--tokenizer", "/other/tokenizer-compat"], ["--trust-remote-code"],
+                             ["--tokenizer", "/remote/model/tokenizer-compat/../arbitrary"]):
+                with self.subTest(override=override), self.assertRaises(ValueError):
+                    check_command(native, args, cmd + override + ready, "c2/result.json")
+
     def test_replay_old_vllm_rows_from_raw_evidence(self):
         for stage, fields in (("Prefill", ("total_tps", "output_tps")),
                               ("Decode", ("total_tps", "input_all", "input_new", "total_cached_tokens"))):

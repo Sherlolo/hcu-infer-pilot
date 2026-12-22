@@ -25,7 +25,7 @@
 | 在线首 token | `--stages Prefill`。默认 `first-token`，沿用普通服务，只生成 1 token，计入调度和排队。 |
 | 独立单 P | `--stages Prefill --prefill-mode dedicated`。SGLang 派生 `prefill` 服务，使用 `mooncake_tcp` 和独立 bootstrap 端口。客户端的 `--fake-prefill` 在这里模拟对端，P 仍执行真实输入处理。 |
 | 指定 Prefill 的 KV 缓存目标命中率 | 仅限 SGLang。指定 90% 时加 `--prefill-cache-hit-rate 0.90`，默认独立单 P。用户明确要求普通服务首 token 时才使用 `--prefill-mode first-token`。核对 `preview.prefill_method` 和实际服务角色。 |
-| 模拟单 D | `--stages Decode`。SGLang 服务使用 `decode` 和 `fake` KV 后端，客户端带 `--fake-prefill`。vLLM 服务须启用 `DecodeBenchConnector`。缓存命中率和 TTFT 留空。逻辑输入吞吐不参与 P 选档，模拟结果不能说明真实生成质量或端到端性能。 |
+| 模拟单 D | `--stages Decode`。SGLang 服务使用 `decode` 和 `fake` KV 后端，客户端带 `--fake-prefill`。vLLM 服务须启用 `DecodeBenchConnector`。不填 P 吞吐和 TTFT，不据此判断真实生成质量或端到端性能。 |
 | SGLang 单 P 或单 D 需要 Mooncake | 确认插件要求 Mooncake 且镜像支持按请求模拟对端时，预览加 `--sglang-pd-backend mooncake`。保留原脚本的 DSPARK 等参数。原生压测须核对 `result.bootstrap.json`，指定命中率的单 P 核对每条请求的 `fake_peer` 和 `cached_tokens`。未通过核验时停止，保留日志。 |
 | SGLang 三阶段，含独立 P | `--stages IFB,Prefill,Decode --prefill-mode dedicated`。同一模型只交付一份 Excel。 |
 
@@ -80,7 +80,7 @@ python -B scripts/run_suite.py ./serve.sh --plan
 - P 选实测新增输入吞吐最大的一档。新增量按本轮输入减实测缓存 token，缺计数不推定零命中。D 按 Mean TPOT 严格 `<20 ms`、`<30 ms`、`<50 ms` 分别取最大输出吞吐，允许同一档入选多行。每行时延和吞吐来自同一档。区分未测与未达标。实际平均并发为各请求在途时长之和除以整轮时长，可低于并发上限。
 - 必须交付填有结果的“性能总表”。第 3 行为 P，第 6、7、8 行为三个 D 门槛，F 列给出 C 和明细行。数值留空时区分 `untested` 和 `no_passing_point`。IFB 单独汇总为 `ifb_summary`，核对 `audit.json` 的 `ifb_source`。只测 IFB 时，两页顶部第 4 行显示 IFB 实测结果，四行未测 P/D 隐藏。混合测试在总表停止说明下方另列 IFB。不可把 IFB 数据代入 P/D 的门槛。导出后程序会核对总表和明细顶部与来源数据是否一致。
 - 并行策略统一写 `Attention + MoE`，如 `dp4/tp2 + ep8`。同一组卡分别做两种计算，无需累加卡数。按服务实际 Attention DP、CP 和 MoE EP、DP 折算各自的 TP。普通副本与流水并行另标。省略 DP1。经权重配置确认的稠密模型只写 Attention 策略，如 `tp2`。MoE 模型保留专家并行度，如 `tp1 + ep1`。未知项标待核。
-- 三阶段的 `input_all`、`output_tps`、`total_tps` 分别按全部输入、全部输出、二者之和除以正式轮耗时。按输入 token 减实测缓存 token 计算 `input_new`，无可靠缓存计数就留空。输出 1 token 的 P 也计入输出吞吐。模拟 D 的输入可包含模拟 KV，不能当成实际 Prefill 性能。
+- 三阶段的 `input_all`、`output_tps`、`total_tps` 分别按全部输入、全部输出、二者之和除以正式轮耗时。按输入 token 减实测缓存 token 计算 `input_new`，无可靠缓存计数就留空。输出 1 token 的 P 也计入输出吞吐。模拟 D 的缓存命中率和 TTFT 留空，逻辑输入可包含模拟 KV，不参与 P 选档。
 - 接受率按整轮接受草稿数除以提议草稿数。SGLang 接受长度按输出 token 除以 verify 次数。vLLM 按原生计数计算 `1 + 接受草稿数 / 草稿轮数`。缺少可靠计数就留空。峰值与整轮吞吐分开，在线首 token、独立 P、离线固定 batch、模拟 D 和 IFB 分开解释。只报告已测档位中的最高值，不外推到生产容量。
 - 附带的 `make_prompts.py` 和 `bench_stream.py` 仅供单独诊断 SGLang IFB。前者默认每轮生成新 ID，指定相同 `--seed` 与 `--round-id` 可重放同一 tokenizer 的输入。后者检查输入摘要，TPOT 无法可靠观测时留空。诊断结果不混入 `run_suite.py` 的原生测试。
 

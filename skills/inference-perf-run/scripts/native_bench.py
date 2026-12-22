@@ -6,7 +6,7 @@ import json
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 import decode_counters
@@ -79,6 +79,11 @@ def client_help(client):
     return subprocess.check_output(list(client)+["--help"],text=True,stderr=subprocess.STDOUT,timeout=240)
 
 
+def compat_tokenizer(model):
+    """Derive the only automatic tokenizer override without probing a recorded host path."""
+    return str(PurePosixPath(model) / "tokenizer-compat")
+
+
 def build_command(args):
     if args.framework == "sglang":
         module = "sglang.bench_serving" if args.legacy_sglang else "sglang.benchmark.serving"
@@ -121,6 +126,11 @@ def build_command(args):
                  "--num-prompts", str(args.requests)])
     if args.tokenizer:
         opts.extend(["--tokenizer", args.tokenizer])
+    elif args.framework == "vllm" and args.execute:
+        compat = compat_tokenizer(args.model)
+        if (not (Path(args.model) / "tokenizer.json").exists()
+                and (Path(compat) / "tokenizer.json").is_file()):
+            opts.extend(["--tokenizer", compat])
     # The suite already sent a separate smoke request. Do not let the
     # client's readiness probe pollute the isolated Decode counter interval.
     if (args.framework == "vllm" and args.kind == "Decode" and not args.smoke

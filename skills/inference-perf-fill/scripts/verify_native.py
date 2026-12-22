@@ -111,6 +111,8 @@ def check_command(native, args, command, evidence):
     # Only supported vLLM clients can suppress readiness probes during Decode.
     if not sg and args.kind == "Decode" and recorded[-2:] == ["--ready-check-timeout-sec", "0"]:
         recorded = recorded[:-2]
+    if not sg and not args.tokenizer and recorded[-2:] == ["--tokenizer", native.compat_tokenizer(args.model)]:
+        recorded = recorded[:-2]
     if sg:
         # Different SGLang versions may default to either cache behavior.
         if args.allow_flush_cache and "--flush-cache" not in recorded:
