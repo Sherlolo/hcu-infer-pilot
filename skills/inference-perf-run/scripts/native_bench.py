@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import decode_counters
 from fake_decode import check_service, native_row, verify_config
 
 
@@ -120,6 +121,11 @@ def build_command(args):
                  "--num-prompts", str(args.requests)])
     if args.tokenizer:
         opts.extend(["--tokenizer", args.tokenizer])
+    # The suite already sent a separate smoke request. Do not let the
+    # client's readiness probe pollute the isolated Decode counter interval.
+    if (args.framework == "vllm" and args.kind == "Decode" and not args.smoke
+            and help_text is not None and has_flag(help_text, "--ready-check-timeout-sec")):
+        opts.extend(["--ready-check-timeout-sec", "0"])
     if help_text is not None:
         missing = [v for v in opts if v.startswith("--") and not has_flag(help_text, v)]
         if missing:
@@ -190,6 +196,9 @@ def read_result(args, service):
     elif service.get("requires_fake_prefill") or (args.framework == "sglang" and args.kind == "Decode"
                                                   and service.get("backend") != "fake"):
         raise ValueError("unverified SGLang fake peer")
+    if args.framework == "vllm" and args.kind == "Decode" and not args.smoke:
+        decode_counters.reconcile(args.out / "decode_metrics.json", result,
+                                  args.requests * args.input_len, args.requests * args.output_len)
     row = native_row(result, args.requests, args.input_len, args.output_len, args.concurrency,
                      args.kind, method=args.method, events=events, smoke=args.smoke)
     row.update(evidence=str(path.resolve()), method=args.method, seed=args.seed, warmups=0,
@@ -225,9 +234,14 @@ def main(argv=None):
     if args.sglang_pd_backend:
         case["sglang_pd_backend"] = args.sglang_pd_backend
     (args.out / "case.json").write_text(json.dumps(case, indent=2, allow_nan=False), encoding="utf-8")
+    decode = args.framework == "vllm" and args.kind == "Decode" and not args.smoke
+    before = decode_counters.snapshot(args.url) if decode else {}
     with (args.out / "client.log").open("wb") as log:
         subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True,
                        timeout=int(os.environ.get("PERF_CASE_TIMEOUT","7200")))
+    if before:
+        counts = {"before": before, "after": decode_counters.snapshot(args.url)}
+        (args.out / "decode_metrics.json").write_text(json.dumps(counts), encoding="utf-8")
     row = read_result(args, service)
     payload = json.dumps(row, ensure_ascii=False, allow_nan=False)
     (args.out / "rows.jsonl").write_text(payload + "\n", encoding="utf-8")

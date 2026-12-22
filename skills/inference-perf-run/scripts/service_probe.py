@@ -6,7 +6,7 @@ import time
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from fake_decode import _object, verify_config, verified_limit
-from service_script import validate_pd_backend
+from service_script import simulation_label, validate_pd_backend
 from parallel_strategy import format_parallel, model_evidence
 
 
@@ -119,6 +119,9 @@ def preflight(info, url, stage, isl, osl, method, sglang_pd_backend=None):
                     raise ValueError("invalid speculative_config")
                 settings["speculative_algorithm"]=spec.get("method") or "已启用（算法待确认）"
                 settings["speculative_num_draft_tokens"]=spec.get("num_speculative_tokens")
+                for key in ("rejection_sample_method", "synthetic_acceptance_length", "synthetic_acceptance_rates"):
+                    if spec.get(key) is not None:
+                        settings[key] = spec[key]
         for source, target in (("tensor_parallel_size", "tp_size"), ("pipeline_parallel_size", "pp_size"),
                                ("data_parallel_size", "dp_size"), ("expert_parallel_size", "ep_size")):
             if source in parallel:
@@ -137,8 +140,9 @@ def preflight(info, url, stage, isl, osl, method, sglang_pd_backend=None):
                 if limit < isl + (0 if key=="max_req_input_len" else osl):
                     raise ValueError(f"insufficient capacity: {key}={limit}")
     details = dict(result, model_ids=models, effective=settings)
-    if info.get("acceptance_simulation"):
-        details["acceptance_simulation"] = info["acceptance_simulation"]
+    simulation = simulation_label(info, settings)
+    if simulation:
+        details["acceptance_simulation"] = simulation
     if stage == "IFB" or (stage == "Prefill" and method == "first-token"):
         details["smoke"]=generation_check(url,selected)
     return details
@@ -169,7 +173,7 @@ def annotate(row, info, report):
     cfg = report["effective"]
     row["parallel"] = format_parallel(info, report)
     row["draft"]=draft_label(info,cfg,row)
-    notes = [info.get("acceptance_simulation"), row.get("note"), f"卡 {info['devices']}" if info["devices"] else None,
+    notes = [report.get("acceptance_simulation"), row.get("note"), f"卡 {info['devices']}" if info["devices"] else None,
              cfg.get("moe_activation_override"),cfg.get("moe_runtime")]
     for key,label in (("kv_cache_dtype","KV 参数"),("kv_allocation_dtype","KV 实际分配"),
                       ("quantization","量化"),("cuda_graph_backend_decode","Decode Graph")):

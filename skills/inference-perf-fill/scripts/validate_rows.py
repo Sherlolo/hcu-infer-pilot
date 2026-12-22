@@ -117,10 +117,10 @@ def inspect_row(row, settings):
     cached = row.get("total_cached_tokens")
     if not present(cached):
         cached = row.get("cached_tokens")
-    if present(cached) and kind != "Decode":
+    if present(cached):
         if type(cached) is not int or not 0 <= cached <= inp:
             issues.append("缓存计数越界")
-        elif present(row.get("cache_hit")) and not math.isclose(
+        elif kind != "Decode" and present(row.get("cache_hit")) and not math.isclose(
                 row["cache_hit"], cached / inp, abs_tol=0.0001):
             issues.append("缓存命中率与计数不符")
     # Use the recorded counters, not the requested token lengths, for rate checks.
@@ -133,15 +133,14 @@ def inspect_row(row, settings):
                 issues.append(f"{key} 与同轮计数及耗时不符")
 
         compare("rps", completed)
-        if kind != "Decode" and row.get("total_input_tokens") == inp:
+        if row.get("total_input_tokens") == inp:
             compare("input_all", inp)
             if type(cached) is int and 0 <= cached <= inp:
                 compare("input_new", inp - cached)
-        if kind != "Prefill" and row.get("total_output_tokens") == out:
+        if row.get("total_output_tokens", row.get("total_generated_tokens")) == out:
             compare("output_tps", out)
-        if (kind == "IFB" and row.get("total_input_tokens") == inp
-                and row.get("total_output_tokens") == out):
-            compare("total_tps", inp + out)
+            if row.get("total_input_tokens") == inp:
+                compare("total_tps", inp + out)
     return issues
 
 
@@ -175,7 +174,7 @@ def check_scenarios(rows, config):
     for stage in STAGES:
         group = [row for row in rows if row["type"] == stage]
         for key in ("parallel", "draft", "method", "cache_policy", "shared_prefix",
-                    "temperature", "warmups", "simulated_accept_length", "dataset"):
+                    "temperature", "warmups", "simulated_accept_length", "acceptance_simulation", "dataset"):
             unique(group, key, config.get(key))
         # Some clients derive a separate seed for each concurrency level.
         for c in {row["concurrency"] for row in group}:

@@ -7,7 +7,7 @@ import tempfile
 
 from export_excel import export
 from validate_rows import STAGES, case_settings, inspect_row, positive_int
-from verify_native import verify_native, native_tools
+from verify_native import verify_native, native_tools, read_object
 
 
 def local_path(root, relative):
@@ -47,6 +47,15 @@ def read_case(root, folder, stage, concurrency, settings, entry, *, native_confi
         raise ValueError(f"缺少该档原始结果或文件为空 {raw.name}")
     if native_config is not None:
         verify_native(folder, row, native_config, settings)
+        # Add labels only after raw verification, including for older
+        # archives with a configured sampler but no label in the recorded row.
+        scripts = native_tools()[2]
+        commands = native_config["launch_command"]
+        info = scripts.parse_script(commands[stage] if isinstance(commands, dict) else commands)
+        report = read_object(folder.parent / "effective.json")
+        simulation = scripts.simulation_label(info, report["effective"])
+        if simulation:
+            row["acceptance_simulation"] = simulation
         entry["raw_verified"] = True
     row["evidence"] = entry["evidence"] = raw.relative_to(root).as_posix()
     entry["issues"] = inspect_row(row, settings)
@@ -125,16 +134,6 @@ def read_suite(root):
                 problems.append(f"{stage} {exc}")
                 complete = False
         status[stage] = dict(planned=len(levels), collected=len(group), valid=valid, complete=complete)
-        # Preserve schema-2 raw draft verification, including archives written
-        # before the simulated-acceptance label was added.
-        if schema == 2 and group:
-            commands = config.get("launch_command")
-            script = commands[stage] if isinstance(commands,dict) else commands
-            if "SGLANG_SIMULATE_ACC_LEN" in script:
-                simulation = native_tools()[2].parse_script(script).get("acceptance_simulation")
-                if simulation:
-                    for row in group:
-                        row["acceptance_simulation"] = simulation
         if not complete:
             for row in group:
                 row["eligible"] = False

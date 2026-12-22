@@ -381,10 +381,22 @@ def export(rows, config, out):
             write_value(summary,address,value)
     format_results(summary, detail, proposal, rows, config)
     for number in range(FIRST_DETAIL, FIRST_DETAIL + len(rows)):
+        kind = rows[number - FIRST_DETAIL]["type"]
         for col,source,role in [("S","P","p_cards"),("T","Q","p_cards"),("U","R","d_cards")]:
             throughput=detail[f"{source}{number}"].value
+            if not isinstance(throughput, (int, float)):
+                continue
+            # All logical tokens of an isolated stage use that stage's cards.
+            # Keep the IFB formulas and the template's blank-cell guards.
+            formula = detail[f"{col}{number}"]
+            if kind == "Prefill" and role == "d_cards":
+                role = "p_cards"
+                formula.value = formula.value.replace("$L$9", "$J$9")
+            elif kind == "Decode" and role == "p_cards":
+                role = "d_cards"
+                formula.value = formula.value.replace("$J$9", "$L$9")
             cards=config.get(role)
-            if isinstance(throughput,(int,float)) and isinstance(cards,int) and cards>0:
+            if isinstance(cards,int) and cards>0:
                 cached[f"{col}{number}"]=throughput/cards
     for sheet in (detail,summary):
         for cells in sheet:

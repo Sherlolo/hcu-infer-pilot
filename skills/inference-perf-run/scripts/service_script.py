@@ -4,6 +4,7 @@ Never executes or sources input. This parser is not a sandbox for untrusted code
 the caller must only run scripts from an authorized, trusted source.
 """
 import json
+import math
 import re
 from pathlib import PurePosixPath
 from typing import NamedTuple
@@ -192,6 +193,10 @@ _FLAGS = {
     "--speculative-dspark-block-size":"speculative_dspark_block_size",
     "--disaggregation-mode": "mode", "--disaggregation-transfer-backend": "backend",
     "--disaggregation-bootstrap-port": "bootstrap_port", "--kv-transfer-config": "kv",
+    "--speculative-config": "spec",
+    "--speculative-config.rejection-sample-method": "rejection_sample_method",
+    "--speculative-config.synthetic-acceptance-length": "synthetic_acceptance_length",
+    "--speculative-config.num-speculative-tokens": "num_speculative_tokens",
     "--nnodes": "nnodes", "--node-rank": "node_rank",
 }
 _REPLAY = "--enable-gdn-ssm-replay"
@@ -269,6 +274,78 @@ def _role(framework, options):
     _error("Ambiguous or inconsistent vLLM connector role")
 
 
+def _vllm_spec(opts):
+    try:
+        spec = json.loads(opts.get("spec", "{}"))
+    except ValueError:
+        _error("Expected a quoted JSON object for --speculative-config")
+    if not isinstance(spec, dict):
+        _error("Invalid --speculative-config")
+    for key in ("rejection_sample_method", "synthetic_acceptance_length", "num_speculative_tokens"):
+        if key in opts:
+            if key in spec:
+                _error("Ambiguous speculative option " + key)
+            spec[key] = opts[key]
+    if spec.get("rejection_sample_method") != "synthetic":
+        return {}
+    selected = {"rejection_sample_method": "synthetic"}
+    if spec.get("num_speculative_tokens") is not None:
+        selected["num_speculative_tokens"] = _positive(spec["num_speculative_tokens"], "draft count")
+    if spec.get("synthetic_acceptance_length") is not None:
+        value = spec["synthetic_acceptance_length"]
+        if type(value) not in (str, int, float):
+            _error("Invalid synthetic acceptance length")
+        length = float(value)
+        if not math.isfinite(length) or length < 1:
+            _error("Invalid synthetic acceptance length")
+        selected["synthetic_acceptance_length"] = length
+    if spec.get("synthetic_acceptance_rates") is not None:
+        selected["synthetic_acceptance_rates"] = spec["synthetic_acceptance_rates"]
+    return selected
+
+
+def simulation_label(info, effective):
+    """Keep the configured target separate from measured draft counters."""
+    if info["framework"] != "vllm":
+        return info.get("acceptance_simulation")
+    requested = info.get("rejection_sample_method")
+    method = effective.get("rejection_sample_method") or requested
+    disabled = "speculative_algorithm" in effective and effective["speculative_algorithm"] is None
+    if requested == "synthetic" and (method != requested or disabled):
+        raise ValueError("vLLM server does not use the requested synthetic sampler")
+    if method != "synthetic":
+        return None
+
+    def matching(key, runtime_key):
+        declared, observed = info.get(key), effective.get(runtime_key)
+        if declared is not None and observed is not None and declared != observed:
+            raise ValueError("vLLM server disagrees with requested " + key)
+        return declared if observed is None else observed
+
+    length = matching("synthetic_acceptance_length", "synthetic_acceptance_length")
+    tokens = matching("num_speculative_tokens", "speculative_num_draft_tokens")
+    # vLLM can serialize the length as null and retain only unconditional,
+    # per-position survival probabilities. Their sum excludes the bonus token.
+    rates = effective.get("synthetic_acceptance_rates", info.get("synthetic_acceptance_rates"))
+    if rates is not None:
+        if (not isinstance(rates, list) or not rates
+                or any(type(r) not in (int, float) or not 0 <= r <= 1 for r in rates)
+                or any(a < b for a, b in zip(rates, rates[1:]))):
+            raise ValueError("Invalid synthetic acceptance probabilities")
+        if tokens is None:
+            tokens = len(rates)
+        resolved = 1 + math.fsum(rates)
+        if len(rates) != tokens or (length is not None and not math.isclose(resolved, length, rel_tol=1e-6)):
+            raise ValueError("Inconsistent synthetic acceptance length, rates or draft count")
+        length = resolved
+    if length is None or tokens is None:
+        return "模拟接受率（vLLM synthetic）"
+    if (type(tokens) is not int or tokens < 1 or type(length) not in (float, int)
+            or not math.isfinite(length) or not 1 <= length <= tokens + 1):
+        raise ValueError("Invalid synthetic acceptance length or draft count")
+    return f"模拟接受率（目标 {(length - 1) / tokens:.2%}，长度 {length:g}，草稿 {tokens}）"
+
+
 def _inspect(text):
     if not isinstance(text, str) or not text.strip() or "\x00" in text:
         _error("Empty or invalid script")
@@ -298,6 +375,10 @@ def _inspect(text):
                 role=role, backend=backend, bootstrap_port=bootstrap, kv_cache_dtype=opts.get("kv_cache_dtype", ""),
                 quantization=opts.get("quantization", ""))
     info.update({k:v for k,v in opts.items() if k.startswith("speculative_")})
+    if not sg:
+        info.update(_vllm_spec(opts))
+        if info.get("rejection_sample_method") == "synthetic":
+            info["acceptance_simulation"] = simulation_label(info, {})
     # Only an exported or command-local setting reaches the service. Never
     # infer simulation from the observed acceptance rate or a DSpark flag.
     if sg and "SGLANG_SIMULATE_ACC_LEN" in env:
