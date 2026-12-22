@@ -196,6 +196,16 @@ class NativeTests(unittest.TestCase):
                 self.assertEqual(native_bench.parse_args(cli + ["--seed", "17"]).seed, 17)
             self.assertEqual(len(observed), 6)
 
+    def test_vllm_grouped_and_flat_help(self):
+        client = ("vllm", "bench", "serve")
+        full = "--backend --num-prompts --ready-check-timeout-sec"
+        for outputs in (["Argument groups only", full], [full]):
+            with self.subTest(outputs=outputs), patch.object(
+                    native_bench.subprocess, "check_output", side_effect=outputs) as read:
+                self.assertEqual(native_bench.client_help.__wrapped__(client), full)
+                self.assertEqual([c.args[0] for c in read.call_args_list],
+                                 [[*client, opt] for opt in ("--help", "--help=all")[:len(outputs)]])
+
     def test_decode_readiness_only_suppressed_when_supported(self):
         args = native_bench.parse_args(self.cli("vllm", "Decode"))
         command = native_bench.build_command(args)

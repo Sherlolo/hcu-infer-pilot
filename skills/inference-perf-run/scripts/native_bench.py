@@ -76,7 +76,14 @@ def has_flag(help_text, flag):
 
 @lru_cache(maxsize=4)
 def client_help(client):
-    return subprocess.check_output(list(client)+["--help"],text=True,stderr=subprocess.STDOUT,timeout=240)
+    def read_help(option):
+        return subprocess.check_output([*client, option], text=True, stderr=subprocess.STDOUT, timeout=240)
+
+    text = read_help("--help")
+    # Newer vLLM versions list argument groups only in the default help.
+    if client == ("vllm", "bench", "serve") and not has_flag(text, "--backend"):
+        text = read_help("--help=all")
+    return text
 
 
 def compat_tokenizer(model):
