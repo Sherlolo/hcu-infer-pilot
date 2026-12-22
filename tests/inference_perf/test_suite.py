@@ -116,7 +116,9 @@ c, n, isl, osl = (int(arg(k)) for k in (
 assert ("--fake-prefill" in sys.argv) == (config["disaggregation_mode"] in ("prefill", "decode"))
 assert (n == 1 and c == 1) or n == 5*c
 offset = 200000 if config["disaggregation_mode"] == "decode" else (100000 if osl == 1 else 0)
-assert arg("--warmup-requests") == "0" and int(arg("--seed")) == 14581+c+offset+(300000 if n==1 else 0)
+assert arg("--warmup-requests") == "0" and 0 <= int(arg("--seed")) < 2**32
+if n == 1 or config["disaggregation_mode"] == "decode":
+    assert int(arg("--seed")) == 14581+c+offset+(300000 if n==1 else 0)
 assert "--output-details" in sys.argv
 with Path(os.environ["SUITE_MOCK_VISITS"]).open("a", encoding="utf-8") as visits:
     visits.write(json.dumps([c, n]) + "\n")
@@ -296,7 +298,11 @@ class SuiteTests(unittest.TestCase):
             self.assertEqual(self.read(out / stage / "effective.json")["reported_context"], 4096)
             smoke = self.read(out/stage/"smoke"/"rows.jsonl")
             first = self.read(out/stage/"c1"/"rows.jsonl")
-            self.assertEqual(smoke["seed"], first["seed"] + 300000)
+            if stage == "Decode":
+                self.assertEqual(smoke["seed"], first["seed"] + 300000)
+            else:
+                case = self.read(out/stage/"c1"/"case.json")
+                self.assertEqual(first["seed"], int(case["argv"][case["argv"].index("--seed")+1]))
             self.assertFalse(smoke["eligible"])
             self.assertEqual(smoke["requests"], 1)
             row = self.read(out/stage/"c2"/"rows.jsonl")

@@ -174,7 +174,7 @@ def check_scenarios(rows, config):
         unique(rows, key, config.get(key))
     for stage in STAGES:
         group = [row for row in rows if row["type"] == stage]
-        for key in ("parallel", "draft", "method", "cache_policy", "shared_prefix",
+        for key in ("parallel", "draft", "method", "cache_policy", "shared_prefix", "target_cache_hit",
                     "temperature", "warmups", "simulated_accept_length", "dataset"):
             unique(group, key, config.get(key))
         # Some clients derive a separate seed for each concurrency level.

@@ -286,13 +286,13 @@ class Prelaunch(unittest.TestCase):
     def test_controlled_prefill_refuses_invalid_rates_and_roles(self):
         with tempfile.TemporaryDirectory() as tmp:
             script=Path(tmp)/"serve.sh"
-            for bad in ("-0.1","1","90","nan","inf","bad"):
+            for bad in ("-0.1","1","100","nan","inf","bad"):
                 with self.subTest(rate=bad), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                     arguments([str(script),"--prefill-cache-hit-rate",bad])
             for framework,extra in (("sglang",["--stages","IFB,Decode"]),
                                     ("sglang",["--concurrency","1,2"]),
-                                    ("vllm",["--stages","Prefill","--prefill-mode","first-token"]),
-                                    ("vllm",["--stages","Prefill"])):
+                                    ("vllm",["--stages","Prefill","--prefill-mode","dedicated"]),
+                                    ("vllm",["--stages","IFB"])):
                 script.write_text(f"{framework} serve /models/demo\n")
                 args=arguments([str(script),"--prefill-cache-hit-rate","0.90",*extra])
                 with self.subTest(extra=extra), self.assertRaisesRegex(ValueError,"--prefill-cache-hit-rate"):

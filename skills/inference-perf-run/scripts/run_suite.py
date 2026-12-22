@@ -49,8 +49,11 @@ def stage_plan(a):
     if controlled:
         if "Prefill" not in names:
             raise ValueError("--prefill-cache-hit-rate requires Prefill in --stages")
-        if initial["framework"]!="sglang":
-            raise ValueError("--prefill-cache-hit-rate requires SGLang Prefill")
+    if getattr(a, "ifb_cache_hit_rate", None) is not None and "IFB" not in names:
+        raise ValueError("--ifb-cache-hit-rate requires IFB in --stages")
+    if controlled and initial["framework"] == "vllm":
+        if a.prefill_script or initial["role"] == "Prefill" or a.prefill_mode == "dedicated":
+            raise ValueError("--prefill-cache-hit-rate on vLLM requires an ordinary first-token service")
     # An implicit default must still honor a supplied dedicated service. Never
     # silently switch an explicit online measurement to a disaggregated role.
     explicit_mode=any(arg.split("=",1)[0]=="--prefill-mode" for arg in getattr(a,"_cli",()))
@@ -85,12 +88,13 @@ def stage_plan(a):
             raise ValueError("isolated vLLM Decode requires DecodeBenchConnector")
         if a.attach and script!=base:
             raise ValueError("--attach cannot switch, launch or stop services")
+        required = info["tp"] * info.get("replicas", 1)
         if a.card_count is None:
-            if info["devices"] and len(device_numbers(info["devices"])) != info["tp"]:
+            if info["devices"] and len(device_numbers(info["devices"])) != required:
                 raise ValueError("ambiguous physical card count; specify --card-count")
             if info["pp"] != 1:
                 raise ValueError("pipeline parallel launch requires --card-count")
-        info["card_count"]=info["tp"] if a.card_count is None else a.card_count
+        info["card_count"]=required if a.card_count is None else a.card_count
         validate_card_count(info,info["card_count"])
         result[stage]=dict(script=script,info=info,method=method)
     if backend is not None and all(entry["info"]["role"]=="IFB" for entry in result.values()):
@@ -108,7 +112,7 @@ def configured(a,plan):
         ver=""
     label=("SGLang" if framework=="sglang" else "vLLM")+" "+ver
     def cards(stage):
-        return a.card_count or plan.get(stage,plan.get("IFB",{})).get("info",{}).get("tp")
+        return a.card_count or plan.get(stage,plan.get("IFB",{})).get("info",{}).get("card_count")
     weight_name=Path(model).name
     display=(a.name or "").strip() or weight_name
     if weight_name and weight_name not in display:
@@ -122,6 +126,8 @@ def configured(a,plan):
                 launch_command={stage:entry["script"] for stage,entry in plan.items()})
     if getattr(a,"prefill_cache_hit_rate",None) is not None:
         config["prefill_cache_hit_rate"]=a.prefill_cache_hit_rate
+    if getattr(a,"ifb_cache_hit_rate",None) is not None:
+        config["ifb_cache_hit_rate"]=a.ifb_cache_hit_rate
     if getattr(a,"sglang_pd_backend",None) is not None:
         config["sglang_pd_backend"]=a.sglang_pd_backend
     return config
@@ -263,7 +269,9 @@ def arguments(argv=None):
     mode.add_argument("--expect-plan",help="refuse to launch if the reviewed scripts or options changed")
     opts=p.parse_args(argv)
     if opts.prefill_mode is None:
-        opts.prefill_mode="dedicated" if opts.prefill_cache_hit_rate is not None or opts.sglang_pd_backend else "first-token"
+        sg_target = (opts.prefill_cache_hit_rate is not None
+                     and parse_script(nonempty_script(opts.script))["framework"] == "sglang")
+        opts.prefill_mode="dedicated" if sg_target or opts.sglang_pd_backend else "first-token"
     if opts.supernode is not None:
         value=opts.supernode.strip().lower()
         if value not in ("yes","no","是","否"):
@@ -276,7 +284,7 @@ def arguments(argv=None):
 def plan_digest(a,plan,policy):
     """Consistency check, not an authentication mechanism. Exclude the clock and preview flags."""
     opts={k:v for k,v in vars(a).items() if k not in ("plan","expect_plan","_cli")}
-    for option in ("prefill_cache_hit_rate","sglang_pd_backend"):
+    for option in ("prefill_cache_hit_rate","ifb_cache_hit_rate","sglang_pd_backend"):
         if opts.get(option) is None:
             opts.pop(option,None)
     payload=dict(options=opts,stages=list(plan.items()),policy=policy)
@@ -458,6 +466,7 @@ def run(a):
                            entry["method"],a.ready_timeout,proc,a.note,False,a.legacy_sglang,
                            server_log=log,checkpoint=checkpoint,
                            prefill_cache_hit_rate=config.get("prefill_cache_hit_rate") if stage=="Prefill" else None,
+                           ifb_cache_hit_rate=config.get("ifb_cache_hit_rate") if stage=="IFB" else None,
                            sglang_pd_backend=config.get("sglang_pd_backend") if entry["info"]["role"]!="IFB" else None)
             cases[stage]["validated"]=True
             if report.get("version"):

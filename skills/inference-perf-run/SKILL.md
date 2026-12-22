@@ -12,7 +12,7 @@ description: 按用户提供的 SGLang 或 vLLM 启动脚本跑固定并发档�
 ## Workflow
 
 1. **核对脚本和授权范围。** 先读[运行与核验规则](reference/benchmark.md)。只接受可信、可读的单服务前台脚本。核实模型、量化、设备、卡数、端口、时钟和服务角色，启动命令会写进 Excel，先排除凭据。使用用户给出的实际路径。不要改动他人进程或占用未经授权的设备。
-2. **选定阶段和请求。** 普通 SGLang 脚本默认测 IFB、在线首 token、模拟单 D。普通 vLLM 脚本默认测 IFB 和在线首 token。已有独立角色脚本只测相应阶段。用户限定范围时显式传 `--stages`。独立 P 和普通服务首 token 分开报告。缓存与投机解码配置默认沿用启动脚本。用户指定 Prefill 命中率时才传 `--prefill-cache-hit-rate`，先核实服务角色，禁止修改插件或伪造命中计数。
+2. **选定阶段和请求。** 普通 SGLang 脚本默认测 IFB、在线首 token、模拟单 D。普通 vLLM 脚本默认测 IFB 和在线首 token。已有独立角色脚本只测相应阶段。用户限定范围时显式传 `--stages`。独立 P 和普通服务首 token 分开报告。缓存与投机解码配置默认沿用启动脚本。用户明确指定命中率时，Prefill 用 `--prefill-cache-hit-rate`，IFB 用 `--ifb-cache-hit-rate`，只给指定的阶段传值。先核实服务角色，禁止修改插件或伪造命中计数。
 3. **单独预览。** 在授权的服务环境中运行下方命令，将示例路径替换为实际路径，所有选项在预览时给齐。预览不启动服务。只要求预览时在此停止。
 
    ```bash
@@ -35,10 +35,10 @@ $inference-perf-run
 按每档正式请求核对实际命中率，排除预热和探针。
 ```
 
-第二个例子的预览参数为 `--stages Prefill --prefill-mode first-token --prefill-cache-hit-rate 0.90`。只指定命中率而未指定在线首 token 时，按照运行规则使用独立 P，探针失败后不自动切换角色。
+第二个例子的预览参数为 `--stages Prefill --prefill-mode first-token --prefill-cache-hit-rate 0.90`。SGLang 指定 Prefill 命中率时默认使用独立 P，探针失败后不自动切换角色。vLLM 受控 Prefill 使用普通服务首 token。
 
 ## 运行上下文
 
-- 同一版本的两个 Skill 须并排安装。命令从 `inference-perf-run` 目录执行，使用服务对应的 Linux、Bash、Python、原生压测工具和 `orjson`。指定前缀还需要本地 tokenizer 和逐请求命中计数。
+- 同一版本的两个 Skill 须并排安装。命令从 `inference-perf-run` 目录执行，使用服务对应的 Linux、Bash、Python、原生压测工具和 `orjson`。指定前缀需要本地 tokenizer。SGLang 校验逐请求命中计数，vLLM 从同一个服务的 `/metrics` 核对各副本增量。
 - 预览、正式执行应在同一工作目录和环境进行。使用独立可写的新输出目录。复用已获授权的在运行服务才用 `--attach`，此模式不重启服务或切换角色。
 - 详细参数、缓存探针、共卡授权、故障处理和输出检查见[运行与核验规则](reference/benchmark.md)。

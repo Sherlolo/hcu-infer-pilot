@@ -182,6 +182,7 @@ def _entry(words):
 _FLAGS = {
     "--host": "host", "--port": "port", "--model": "model", "--model-path": "model",
     "--tp": "tp", "-tp": "tp", "--tp-size": "tp", "--tensor-parallel-size": "tp",
+    "--data-parallel-size": "dp", "-dp": "dp", "--dp-size": "dp", "--dp": "dp",
     "--pp": "pp", "-pp": "pp", "--pp-size": "pp", "--pipeline-parallel-size": "pp",
     "--base-gpu-id": "base_gpu_id", "--gpu-id-step": "gpu_id_step",
     "--kv-cache-dtype": "kv_cache_dtype", "--quantization": "quantization", "-q": "quantization",
@@ -297,6 +298,12 @@ def _inspect(text):
                 port=port, tp=_positive(opts.get("tp", 1), "TP size"), devices=next(iter(masks), ""),
                 role=role, backend=backend, bootstrap_port=bootstrap, kv_cache_dtype=opts.get("kv_cache_dtype", ""),
                 quantization=opts.get("quantization", ""))
+    if "dp" in opts:
+        # Legacy SGLang DP attention divides the TP group instead of adding replicas.
+        attention_dp = sg and any(a.value.split("=")[0].replace("_", "-") == "--enable-dp-attention"
+                                  for a in args)
+        if not attention_dp:
+            info["replicas"] = _positive(opts["dp"], "dp")
     info.update({k:v for k,v in opts.items() if k.startswith("speculative_")})
     # Only an exported or command-local setting reaches the service. Never
     # infer simulation from the observed acceptance rate or a DSpark flag.
@@ -326,8 +333,8 @@ def device_numbers(mask):
 
 def validate_card_count(info, count):
     """Single-node TP and PP require distinct cards. A mask can expose extra idle cards."""
-    if type(count) is not int or count < info["tp"] * info.get("pp", 1):
-        _error("Physical card count below TP x PP")
+    if type(count) is not int or count < info["tp"] * info.get("pp", 1) * info.get("replicas", 1):
+        _error("Physical card count below TP x PP x replicas")
     if info["devices"] and count > len(device_numbers(info["devices"])):
         _error("Physical card count exceeds visible devices")
 

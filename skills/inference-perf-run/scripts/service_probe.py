@@ -136,7 +136,13 @@ def preflight(info, url, stage, isl, osl, method, sglang_pd_backend=None):
                 settings[key] = limit
                 if limit < isl + (0 if key=="max_req_input_len" else osl):
                     raise ValueError(f"insufficient capacity: {key}={limit}")
-    details = dict(result, model_ids=models, effective=settings)
+    if not sg and cfg.get("cache_config") is not None:
+        cache = _object(cfg["cache_config"], "cache_config")
+        if "enable_prefix_caching" in cache:
+            settings["enable_prefix_caching"] = cache["enable_prefix_caching"]
+    if sg and "disable_radix_cache" in cfg:
+        settings["disable_radix_cache"] = cfg["disable_radix_cache"]
+    details = dict(result, model_ids=models, effective=settings, request_model=selected)
     if info.get("acceptance_simulation"):
         details["acceptance_simulation"] = info["acceptance_simulation"]
     if stage == "IFB" or (stage == "Prefill" and method == "first-token"):
