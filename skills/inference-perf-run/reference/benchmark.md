@@ -25,7 +25,7 @@
 | 在线首 token | `--stages Prefill`。默认 `first-token`，沿用普通服务，只生成 1 token，计入调度和排队。 |
 | 独立单 P | `--stages Prefill --prefill-mode dedicated`。SGLang 派生 `prefill` 服务，使用 `mooncake_tcp` 和独立 bootstrap 端口。客户端的 `--fake-prefill` 在这里模拟对端，P 仍执行真实输入处理。 |
 | 指定缓存目标 | Prefill 加 `--prefill-cache-hit-rate 0.90`，IFB 加 `--ifb-cache-hit-rate 0.90`。vLLM 使用普通服务。SGLang 受控 P 默认用独立 P，在线首 token 需显式指定。 |
-| 模拟单 D | `--stages Decode`。SGLang 服务使用 `decode` 和 `fake` KV 后端，客户端带 `--fake-prefill`。vLLM 服务须启用 `DecodeBenchConnector`。不填 P 吞吐和 TTFT，不据此判断真实生成质量或端到端性能。 |
+| 模拟单 D | `--stages Decode`。SGLang 服务使用 `decode` 和 `fake` KV 后端，客户端带 `--fake-prefill`。vLLM 服务须启用 `DecodeBenchConnector`。模拟 D 不参与 P 选档，TTFT 留空。仅用于评估生成阶段的性能。 |
 | SGLang 单 P 或单 D 需要 Mooncake | 确认插件要求 Mooncake 且镜像支持按请求模拟对端时，预览加 `--sglang-pd-backend mooncake`。保留原脚本的 DSPARK 等参数。原生压测须核对 `result.bootstrap.json`，指定命中率的单 P 核对每条请求的 `fake_peer` 和 `cached_tokens`。未通过核验时停止，保留日志。 |
 | SGLang 三阶段，含独立 P | `--stages IFB,Prefill,Decode --prefill-mode dedicated`。同一模型只交付一份 Excel。 |
 
