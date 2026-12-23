@@ -40,6 +40,30 @@ def sample(kind="Decode", c=2, *, score=100, latency=10, **extra):
 
 
 class FillTests(unittest.TestCase):
+    def test_stage_throughput_denominators_and_blank_decode_cache(self):
+        p = sample("Prefill", score=131072, output_tps=1, total_tps=131073)
+        d = sample("Decode", score=1024, input_all=131072, input_new=1,
+                   total_cached_tokens=1310710, total_tps=132096, cache_hit=.999)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out.xlsx"
+            audit = export([p, d], dict(CONFIG, p_cards=2, d_cards=4), out)
+            self.assertFalse(audit["excluded"])
+            book = load_workbook(out, data_only=True)
+            sheet = book["测试明细"]
+            self.assertIsNone(sheet["K14"].value)
+            self.assertEqual(sheet["K13"].value, 0)
+            for row in (13, 14):
+                self.assertEqual(sheet[f"N{row}"].value,
+                                 sheet[f"P{row}"].value + sheet[f"R{row}"].value)
+            self.assertEqual(sheet["U13"].value, .5)
+            self.assertEqual(sheet["S14"].value, 32768)
+            self.assertEqual(sheet["T14"].value, .25)
+            book.close()
+        for row, wrong in ((p, "output_tps"), (p, "total_tps"), (d, "total_tps"),
+                           (d, "input_all"), (d, "input_new")):
+            with self.subTest(wrong=wrong):
+                self.assertIn(13, plan([dict(row, **{wrong: 123})], CONFIG, 0)["excluded"])
+
     def test_date_block_limits_keep_headers_and_commands_separate(self):
         rows = [sample("Prefill", 1, score=5000)] + [sample(c=n, score=n*10) for n in range(1, 20)]
         for block, script, stage in ((0, "A", "B"), (1, "AM", "AN"), (2, "BY", "BZ")):

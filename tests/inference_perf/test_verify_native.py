@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "inference-perf-fill" / "scripts"))
 from collect_suite import collect, read_suite
-from verify_native import native_tools
+from verify_native import check_command, native_tools
 
 
 def write(path, payload):
@@ -63,6 +63,51 @@ def fixture(root, framework="sglang", stage="Decode"):
 
 
 class VerifyNativeTests(unittest.TestCase):
+    def test_compat_tokenizer_replay_is_lexical_and_model_scoped(self):
+        native, _, _ = native_tools()
+        args = native.parse_args(["--framework", "vllm", "--kind", "Decode", "--model", "/remote/model",
+                                  "--url", "http://localhost:8000", "--concurrency", "2", "--out", "c2"])
+        cmd = native.build_command(args)
+        ready = ["--ready-check-timeout-sec", "0"]
+        with patch.object(Path, "stat", side_effect=AssertionError("offline replay accessed the model")):
+            check_command(native, args, cmd + ["--tokenizer", "/remote/model/tokenizer-compat"] + ready,
+                          "c2/result.json")
+            for override in (["--tokenizer", "/other/tokenizer-compat"], ["--trust-remote-code"],
+                             ["--tokenizer", "/remote/model/tokenizer-compat/../arbitrary"]):
+                with self.subTest(override=override), self.assertRaises(ValueError):
+                    check_command(native, args, cmd + override + ready, "c2/result.json")
+
+    def test_replay_old_vllm_rows_from_raw_evidence(self):
+        for stage, fields in (("Prefill", ("total_tps", "output_tps")),
+                              ("Decode", ("total_tps", "input_all", "input_new", "total_cached_tokens"))):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                folder = fixture(root, "vllm", stage)
+                path = folder / "rows.jsonl"
+                old = json.loads(path.read_text())
+                for key in fields:
+                    old.pop(key)
+                write(path, old)
+                if stage == "Decode":
+                    manifest = json.loads((root / "manifest.json").read_text())
+                    spec = dict(method="mtp", num_speculative_tokens=3, rejection_sample_method="synthetic",
+                                synthetic_acceptance_length=3)
+                    manifest["config"]["launch_command"][stage] += " --speculative-config '" + json.dumps(spec) + "'"
+                    write(root / "manifest.json", manifest)
+                    raw = folder / "result.json"
+                    write(raw, dict(json.loads(raw.read_text()), spec_decode_accepted_tokens=18,
+                                    spec_decode_draft_tokens=30, spec_decode_num_drafts=10))
+                rows, _, audit = read_suite(root)
+                self.assertTrue(audit["complete"], audit)
+                actual, = rows
+                self.assertEqual(actual["total_tps"], actual["input_all"] + actual["output_tps"])
+                if stage == "Decode":
+                    self.assertNotIn("cache_hit", actual)
+                    self.assertIn("66.67%", actual["acceptance_simulation"])
+                    self.assertEqual(actual["acceptance"], "60.00% / 2.800")
+                write(path, dict(old, total_tps=2.0))
+                self.assertFalse(read_suite(root)[2]["complete"])
+
     def test_check_draft_against_effective_config(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -78,6 +123,30 @@ class VerifyNativeTests(unittest.TestCase):
             rows,_,audit=read_suite(root)
             self.assertTrue(audit["complete"])
             self.assertEqual(rows[0]["draft"],"未启用")
+
+    def test_decode_counters_replay_requires_matched_totals_and_no_readiness_traffic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = fixture(root, "vllm", "Decode")
+            case = json.loads((folder / "case.json").read_text())
+            case["argv"] += ["--ready-check-timeout-sec", "0"]
+            write(folder / "case.json", case)
+            metrics = dict(prompt_tokens=1280, generation_tokens=80, prompt_tokens_cached=80,
+                           spec_decode_num_drafts=10, spec_decode_num_draft_tokens=30,
+                           spec_decode_num_accepted_tokens=18)
+            record = dict(before={k: {"": 10} for k in metrics}, after={k: {"": 10+v} for k, v in metrics.items()})
+            write(folder / "decode_metrics.json", record)
+            rows, _, audit = read_suite(root)
+            self.assertTrue(audit["complete"], audit)
+            self.assertEqual(rows[0]["acceptance"], "60.00% / 2.800")
+            case["argv"][-1] = "5"
+            write(folder / "case.json", case)
+            self.assertFalse(read_suite(root)[2]["complete"])
+            case["argv"][-1] = "0"
+            write(folder / "case.json", case)
+            record["after"]["prompt_tokens"][""] += 128
+            write(folder / "decode_metrics.json", record)
+            self.assertFalse(read_suite(root)[2]["complete"])
 
     def test_wrong_card_denominator_rejected_offline(self):
         with tempfile.TemporaryDirectory() as tmp:

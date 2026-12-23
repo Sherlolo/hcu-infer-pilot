@@ -191,22 +191,35 @@ def _add_cache(row, result, events):
         raise ValueError("conflicting or impossible cache counts")
     if not reported:
         return
-    row.update(total_cached_tokens=reported[0], cache_hit=reported[0] / total,
-               input_new=(total - reported[0]) / row["duration_s"])
+    row.update(total_cached_tokens=reported[0], input_new=(total - reported[0]) / row["duration_s"])
+    if row["type"] != "Decode":
+        row["cache_hit"] = reported[0] / total
 
 
-def _add_spec(row, events):
+def _add_spec(row, result, events):
+    # vLLM reports per-run deltas. Its mean acceptance length includes
+    # the bonus token per draft round, even when generation ends mid-round.
+    keys = ("spec_decode_accepted_tokens", "spec_decode_draft_tokens", "spec_decode_num_drafts")
     fields = ("spec_num_correct_drafts", "spec_num_proposed_drafts", "spec_verify_ct")
-    if not events or any(e.get(k) is None for e in events for k in fields):
+    if all(result.get(k) is not None for k in keys):
+        correct, proposed, verify = (_number(result[k], k, integer=True) for k in keys)
+        if correct > proposed or correct > row["total_output_tokens"] or verify > proposed:
+            raise ValueError("inconsistent vLLM draft counters")
+        if not proposed or not verify:
+            return
+        length = 1 + correct / verify
+    elif events and all(e.get(k) is not None for e in events for k in fields):
+        correct, proposed, verify = (
+            sum(_number(e[k], k, integer=True) for e in events) for k in fields)
+        if any(e[fields[0]] > e[fields[1]] for e in events):
+            raise ValueError("accepted drafts exceed proposed drafts")
+        if not proposed or not verify:
+            return
+        length = row["total_output_tokens"] / verify
+    else:
         return
-    correct, proposed, verify = (
-        sum(_number(e[k], k, integer=True) for e in events) for k in fields)
-    if correct > proposed or any(e[fields[0]] > e[fields[1]] for e in events):
-        raise ValueError("accepted drafts exceed proposed drafts")
-    if proposed and verify:
-        out = row["total_output_tokens"]
-        row.update(spec_num_correct_drafts=correct, spec_num_proposed_drafts=proposed,
-                   spec_verify_ct=verify, acceptance=f"{correct / proposed:.2%} / {out / verify:.3f}")
+    row.update(spec_num_correct_drafts=correct, spec_num_proposed_drafts=proposed,
+               spec_verify_ct=verify, acceptance=f"{correct / proposed:.2%} / {length:.3f}")
 
 
 def native_row(result, count, isl, osl, concurrency, kind, *, events=(), method=None,
@@ -257,22 +270,20 @@ def native_row(result, count, isl, osl, concurrency, kind, *, events=(), method=
                      else "在线首 token 测试，输出 1 token，含排队和调度")
     if kind == "Decode":
         notes.append("Fake Prefill 单 D，未执行真实 Prefill")
-    if kind != "Decode":
-        row["input_all"] = inp / duration
-        _add_cache(row, result, events)
-        if "input_new" not in row:
-            notes.append("无实测缓存计数，未折算新增输入吞吐")
-            if kind == "Prefill":
-                row["eligible"] = False
+    # All stages use the same logical token totals. Cache hits are a
+    # subset of the input, including simulated KV in a Decode run.
+    row.update(input_all=inp / duration, output_tps=out / duration, total_tps=(inp + out) / duration)
+    _add_cache(row, result, events)
+    if "input_new" not in row:
+        notes.append("无实测缓存计数，未折算新增输入吞吐")
+        if kind == "Prefill":
+            row["eligible"] = False
     if kind != "Prefill":
-        row["output_tps"] = out / duration
-        _add_spec(row, events)
+        _add_spec(row, result, events)
         peak = result.get("max_output_tokens_per_s", result.get("peak_output_tokens_per_s"))
         if peak is not None and _number(peak, "peak output tokens/s") > 0:
             row["peak_tps"] = peak
             notes.append("峰值为原生客户端每秒输出 token 数最大值")
-    if kind == "IFB":
-        row["total_tps"] = (inp + out) / duration
     for metric in ("ttft", "tpot"):
         if (kind == "Prefill" and metric == "tpot") or (kind == "Decode" and metric == "ttft"):
             continue

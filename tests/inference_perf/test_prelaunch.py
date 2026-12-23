@@ -104,6 +104,28 @@ class Prelaunch(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     preflight(info,"http://localhost","IFB",128,8,"first-token")
 
+    def test_vllm_runtime_synthetic_sampling(self):
+        configured = dict(method="mtp", rejection_sample_method="synthetic",
+                          num_speculative_tokens=3, synthetic_acceptance_length=3)
+        info = parse_script("vllm serve test --speculative-config '" + json.dumps(configured) + "'")
+        spec = dict(method="mtp", rejection_sample_method="synthetic", num_speculative_tokens=3,
+                    synthetic_acceptance_length=None, synthetic_acceptance_rates=[1., 1., 0.])
+        cfg = dict(model_config=dict(model="test", max_model_len=8192),
+                   kv_transfer_config=dict(kv_connector="DecodeBenchConnector", kv_role="kv_both"))
+
+        def probe(settings):
+            response = dict(vllm_config=dict(cfg, speculative_config=json.dumps(settings)))
+            with patch("service_probe.http", side_effect=[response, {"data":[{"id":"test"}]}]):
+                return preflight(info, "http://localhost", "Decode", 128, 8, "first-token")
+
+        report = probe(spec)
+        self.assertEqual(report["effective"]["rejection_sample_method"], "synthetic")
+        self.assertIn("目标 66.67%", report["acceptance_simulation"])
+        for invalid in (None, dict(spec, rejection_sample_method="standard"), dict(spec, num_speculative_tokens=2),
+                        dict(spec, synthetic_acceptance_rates=[1., 0., 0.])):
+            with self.subTest(spec=invalid), self.assertRaises(ValueError):
+                probe(invalid)
+
     def test_vllm_preview_requires_decode_bench_connector(self):
         with tempfile.TemporaryDirectory() as tmp:
             script=Path(tmp)/"serve.sh"

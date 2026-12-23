@@ -222,6 +222,7 @@ def verify_case(folder, info, report, isl, c, rate, *, pool=None, live=None, pd_
                   cache_hit=cached/total, target_cache_hit=rate, cache_policy="controlled-prefix",
                   prefix_warmups=warmups, dataset="controlled-prefix", temperature=0,
                   rps=len(rows)/duration, input_all=total/duration, input_new=(total-cached)/duration,
+                  output_tps=len(rows)/duration, total_tps=(total+len(rows))/duration,
                   mean_ttft=sum(ms)/len(ms), median_ttft=percentile(.5), p95_ttft=percentile(.95),
                   p99_ttft=percentile(.99), evidence=str(folder / "result.jsonl"),
                   note=f"{label}，前缀命中目标 {rate:.2%}，实测 {cached/total:.4%}，每页 {page} token。"

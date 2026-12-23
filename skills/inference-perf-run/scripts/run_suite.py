@@ -311,7 +311,7 @@ def report_text(summary,search,rows,ifb=None):
     lines=["总表按已测档位选优，吞吐单位为 token/s。"]
     simulations = dict.fromkeys((r["stage"],r["acceptance_simulation"]) for r in rows if r.get("acceptance_simulation"))
     for stage, simulation in simulations:
-        lines.append(f"- {stage} 启动脚本指定{simulation}，结果不代表自然接受率。")
+        lines.append(f"- {stage} 使用{simulation}，结果不代表自然接受率。")
     if ifb:
         def shown(key):
             return f"{ifb[key]:.8g}" if ifb.get(key) is not None else "未报告"
@@ -333,11 +333,13 @@ def report_text(summary,search,rows,ifb=None):
         else:
             latency=f'平均 TPOT {item["mean_tpot_ms"]:.8g} ms'
             metric=f'输出 {item["output_tokens_per_s"]:.8g}'
+            if item.get("acceptance"):
+                metric += f'，实测接受率 / 接受长度 {item["acceptance"]}'
         lines.append(f'- {title}，C={item["concurrency"]}，{latency}，{metric}，'
                      f'每卡 {item["tokens_per_s_per_card"]:.8g}，{item["parallel"]}，明细 {item["detail"]}。')
     for stage,trace in search.items():
         cases=[r for r in rows if r["stage"]==stage]
-        note=cache_note(cases) if stage!="Decode" else "模拟单 D 不计输入缓存"
+        note=cache_note(cases) if stage!="Decode" else "模拟单 D 不计输入缓存命中率"
         lines.append(f"- {stage} {concurrency_search.note(trace)}{note}。")
     return "\n".join(lines)
 
@@ -353,7 +355,9 @@ def delivery(root, excel, audit):
             "requests":"requests", "completed":"completed", "input_len":"input_tokens",
             "output_len":"output_tokens", "cache_hit":"cache_fraction",
             "mean_ttft":"mean_ttft_ms", "mean_tpot":"mean_tpot_ms",
-            "input_new":"new_input_tokens_per_s", "output_tps":"output_tokens_per_s",
+            "input_all":"input_tokens_per_s", "input_new":"new_input_tokens_per_s",
+            "output_tps":"output_tokens_per_s", "total_tps":"total_tokens_per_s",
+            "acceptance":"acceptance",
             "evidence":"evidence","parallel":"parallel","draft":"draft","rps":"rps",
             "acceptance_simulation":"acceptance_simulation"}
     for line in (root/"rows.jsonl").read_text(encoding="utf8").splitlines():

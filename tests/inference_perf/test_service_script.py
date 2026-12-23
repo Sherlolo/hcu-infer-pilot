@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "inference-perf-run" / "scripts"))
-from service_script import derive_script, parse_script
+from service_script import derive_script, parse_script, simulation_label
 
 
 SERVICE = r'''#!/usr/bin/env bash
@@ -26,6 +26,36 @@ exec /usr/bin/python3.11 -u -m sglang.launch_server \
 
 
 class ServiceScriptTests(unittest.TestCase):
+    def test_vllm_synthetic_json_and_dotted_options(self):
+        flags = """--speculative-config '{"method":"mtp","num_speculative_tokens":3,"rejection_sample_method":"synthetic","synthetic_acceptance_length":3}'"""
+        dotted = ("--speculative-config.method mtp --speculative-config.num_speculative_tokens=3 "
+                  "--speculative-config.rejection_sample_method synthetic "
+                  "--speculative-config.synthetic_acceptance_length 3")
+        for options in (flags, dotted):
+            info = parse_script("vllm serve test " + options)
+            self.assertIn("目标 66.67%", info["acceptance_simulation"])
+            effective = dict(rejection_sample_method="synthetic", synthetic_acceptance_length=None,
+                             speculative_num_draft_tokens=3)
+            self.assertEqual(simulation_label(info, effective), info["acceptance_simulation"])
+            with self.assertRaises(ValueError):
+                simulation_label(info, dict(effective, rejection_sample_method="standard"))
+        self.assertNotIn("acceptance_simulation", parse_script("vllm serve test " +
+                         dotted.replace("synthetic ", "standard ")))
+        with self.assertRaises(ValueError):
+            parse_script("vllm serve test " + dotted + " --speculative-config.num_speculative_tokens 2")
+        with self.assertRaises(ValueError):
+            parse_script("vllm serve test " + dotted[:-1] + "9")
+        self.assertIn("模拟接受率", simulation_label(parse_script("vllm serve test"), effective))
+
+    def test_vllm_runtime_rates_use_unconditional_survival_probabilities(self):
+        info = parse_script("vllm serve test")
+        effective = dict(rejection_sample_method="synthetic", synthetic_acceptance_rates=[.9, .6, .3],
+                         speculative_num_draft_tokens=3)
+        self.assertIn("目标 60.00%，长度 2.8", simulation_label(info, effective))
+        for rates in ([1., 0.], [.7, 1., 0.], [1.1, 1., 0.], [1., 1., -1.]):
+            with self.subTest(rates=rates), self.assertRaises(ValueError):
+                simulation_label(info, dict(effective, synthetic_acceptance_rates=rates))
+
     def test_acceptance_simulation_requires_a_live_sglang_setting(self):
         command = "sglang serve test --speculative-algorithm DSPARK --speculative-dspark-block-size 5"
         env = "SGLANG_SIMULATE_ACC_LEN=5 SGLANG_SIMULATE_ACC_METHOD=match-expected"

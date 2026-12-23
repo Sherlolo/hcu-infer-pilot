@@ -134,8 +134,8 @@ def plan(rows, config, block, first=FIRST_DETAIL, *, extend=False):
     put(shifted("A",block)+str(FIRST_DETAIL),commands)
     for idx,(row,issues) in enumerate(checked,first):
         kind=row["type"]
-        if kind=="Prefill": skip={"output_tps","mean_tpot","median_tpot","p95_tpot","p99_tpot"}
-        elif kind=="Decode": skip={"input_all","input_new","mean_ttft","median_ttft","p95_ttft","p99_ttft"}
+        if kind=="Prefill": skip={"mean_tpot","median_tpot","p95_tpot","p99_tpot"}
+        elif kind=="Decode": skip={"cache_hit","mean_ttft","median_ttft","p95_ttft","p99_ttft"}
         else: skip=set()
         for col,key in FIELDS.items():
             if key not in skip:put(shifted(col,block)+str(idx),row.get(key))

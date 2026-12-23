@@ -270,6 +270,8 @@ class SuiteTests(unittest.TestCase):
                 self.assertEqual(len(report["results"]), len(report["stages"])*2)
             for row in report["results"]:
                 self.assertEqual(row["completed"],row["concurrency"]*5)
+                self.assertAlmostEqual(row["total_tokens_per_s"], row["input_tokens_per_s"] + row["output_tokens_per_s"])
+                self.assertEqual("cache_fraction" in row, row["stage"] != "Decode")
                 self.assertEqual("mean_ttft_ms" in row,row["stage"]!="Decode")
                 self.assertEqual("mean_tpot_ms" in row,row["stage"]!="Prefill")
                 if row.get("acceptance_simulation"):
@@ -379,6 +381,8 @@ class SuiteTests(unittest.TestCase):
         row=self.read(raw)
         self.assertIn(label,row["note"])
         self.assertEqual(row["acceptance"],"50.00% / 4.000")
+        self.assertIsNone(row.get("cache_hit"))
+        self.assertEqual(row["input_new"], 248)
         self.assertEqual((row["spec_num_correct_drafts"],row["spec_num_proposed_drafts"]),(10,20))
         book=load_workbook(out/"SuiteTest.xlsx",data_only=True)
         try:
@@ -386,6 +390,8 @@ class SuiteTests(unittest.TestCase):
             self.assertIn(label,book["测试明细"]["B10"].value)
             self.assertIn(label,book["测试明细"]["D13"].value)
             self.assertEqual(book["测试明细"]["L13"].value,row["acceptance"])
+            self.assertIsNone(book["测试明细"]["K13"].value)
+            self.assertEqual(book["测试明细"]["N13"].value, 272)
         finally:
             book.close()
         # Older schema-2 archives record only the script and unlabelled telemetry.

@@ -108,6 +108,11 @@ def check_command(native, args, command, evidence):
             or (original.anchor and raw.as_posix() != original.as_posix())):
         raise ValueError("case.json argv 结果路径与该档原始文件不符")
     recorded[index] = expected[expected.index(dest) + 1]
+    # Only supported vLLM clients can suppress readiness probes during Decode.
+    if not sg and args.kind == "Decode" and recorded[-2:] == ["--ready-check-timeout-sec", "0"]:
+        recorded = recorded[:-2]
+    if not sg and not args.tokenizer and recorded[-2:] == ["--tokenizer", native.compat_tokenizer(args.model)]:
+        recorded = recorded[:-2]
     if sg:
         # Different SGLang versions may default to either cache behavior.
         if args.allow_flush_cache and "--flush-cache" not in recorded:
@@ -118,6 +123,28 @@ def check_command(native, args, command, evidence):
         recorded = recorded[:-2]
     if recorded != expected:
         raise ValueError("case.json argv 与计划的原生压测参数不符")
+
+
+def verify_fields(row, computed, skip):
+    """Replay the original evidence and supply only previously absent derived fields."""
+    # Schema 2 originally omitted P output, D input and both totals.
+    # A vLLM client may already have recorded draft counts in result.json.
+    kind = row["type"]
+    derived = set()
+    if kind == "Prefill":
+        derived.update(("output_tps", "total_tps"))
+    if kind == "Decode":
+        derived.update(("input_all", "input_new", "total_cached_tokens", "total_tps"))
+    if computed.get("framework") == "vllm":
+        derived.update(("spec_num_correct_drafts", "spec_num_proposed_drafts", "spec_verify_ct", "acceptance"))
+    expected = {k: v for k, v in computed.items() if k not in skip}
+    actual = {k: v for k, v in row.items() if k not in skip}
+    for key in derived & expected.keys():
+        actual.setdefault(key, expected[key])
+    require_matches(actual, expected, "rows.jsonl")
+    if actual.keys() != expected.keys():
+        raise ValueError("rows.jsonl 含无法从原始结果复算的附加字段")
+    row.update(expected)
 
 
 def verify_native(folder, row, config, settings):
@@ -187,12 +214,7 @@ def verify_native(folder, row, config, settings):
             raise ValueError("前缀验证模块与当前工具包不一致")
         computed = controlled_prefill.verify_case(folder, info, report, settings["input_len"], c, rate,
                                                    pd_backend=backend)
-        skip = {"note", "evidence"}
-        actual = {k: v for k, v in row.items() if k not in skip}
-        expected = {k: v for k, v in computed.items() if k not in skip}
-        require_matches(actual, expected, "rows.jsonl")
-        if actual.keys() != expected.keys():
-            raise ValueError("单 P 含无法从原始结果复算的附加字段")
+        verify_fields(row, computed, {"note", "evidence"})
         return
     argv = case.get("argv")
     if not isinstance(argv, list) or len(argv) < 3 or any(not isinstance(v, str) for v in argv):
@@ -249,8 +271,4 @@ def verify_native(folder, row, config, settings):
     # The suite adds deployment annotations after native collection. Their
     # presentation does not affect eligibility or the recomputed measurements.
     annotations = {"parallel", "draft", "note", "evidence"}
-    actual = {k: v for k, v in row.items() if k not in annotations}
-    expected = {k: v for k, v in computed.items() if k not in annotations}
-    require_matches(actual, expected, "rows.jsonl")
-    if actual.keys() != expected.keys():
-        raise ValueError("rows.jsonl 含无法从原始结果复算的附加字段")
+    verify_fields(row, computed, annotations)

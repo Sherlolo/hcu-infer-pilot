@@ -144,6 +144,7 @@ class NativeTests(unittest.TestCase):
         self.addCleanup(native_bench.client_help.cache_clear)
         with patch.object(native_bench.subprocess, "check_output", return_value=help_text), \
              patch.object(native_bench.subprocess, "run", side_effect=execute), \
+             patch.object(native_bench.decode_counters, "snapshot", return_value={}), \
              patch.object(fake_decode, "urlopen", return_value=io.BytesIO(json.dumps(cfg).encode())), \
              contextlib.redirect_stdout(io.StringIO()):
             native_bench.main(opts)
@@ -163,11 +164,13 @@ class NativeTests(unittest.TestCase):
                     self.assertEqual((row["duration_s"], row["completed"], row["requests"]), (10, 10, 10))
                     expected = {"IFB": 14583, "Prefill": 114583, "Decode": 214583}
                     self.assertEqual((row["seed"], row["warmups"]), (expected[kind], 0))
-                    self.assertEqual(row.get("input_new"), None if kind == "Decode" else 120)
-                    self.assertEqual(row.get("output_tps"), None if kind == "Prefill" else 8)
+                    self.assertEqual(row["input_all"], 128)
+                    self.assertEqual(row["input_new"], 120)
+                    self.assertEqual(row["output_tps"], 1 if kind == "Prefill" else 8)
+                    self.assertEqual("cache_hit" in row, kind != "Decode")
                     self.assertEqual("mean_ttft" in row, kind != "Decode")
                     self.assertEqual("mean_tpot" in row, kind != "Prefill")
-                    self.assertEqual(row.get("total_tps"), 136 if kind == "IFB" else None)
+                    self.assertEqual(row["total_tps"], row["input_all"] + row["output_tps"])
                     self.assertEqual(row.get("peak_tps"), None if kind == "Prefill" else 15)
 
     def test_failed_client_summary_never_creates_row(self):
@@ -192,6 +195,52 @@ class NativeTests(unittest.TestCase):
                     observed.add(expected)
                 self.assertEqual(native_bench.parse_args(cli + ["--seed", "17"]).seed, 17)
             self.assertEqual(len(observed), 6)
+
+    def test_vllm_grouped_and_flat_help(self):
+        client = ("vllm", "bench", "serve")
+        full = "--backend --num-prompts --ready-check-timeout-sec"
+        for outputs in (["Argument groups only", full], [full]):
+            with self.subTest(outputs=outputs), patch.object(
+                    native_bench.subprocess, "check_output", side_effect=outputs) as read:
+                self.assertEqual(native_bench.client_help.__wrapped__(client), full)
+                self.assertEqual([c.args[0] for c in read.call_args_list],
+                                 [[*client, opt] for opt in ("--help", "--help=all")[:len(outputs)]])
+
+    def test_decode_readiness_only_suppressed_when_supported(self):
+        args = native_bench.parse_args(self.cli("vllm", "Decode"))
+        command = native_bench.build_command(args)
+        args.execute = True
+        with patch.object(native_bench, "client_help", return_value=" ".join(command)):
+            self.assertEqual(native_bench.build_command(args), command)
+        help_text = " ".join(command) + " --ready-check-timeout-sec"
+        smoke = native_bench.parse_args(self.cli("vllm", "Decode", "--smoke", "--concurrency", "1"))
+        args.execute = smoke.execute = True
+        with patch.object(native_bench, "client_help", return_value=help_text):
+            self.assertEqual(native_bench.build_command(args)[-2:], ["--ready-check-timeout-sec", "0"])
+            self.assertNotIn("--ready-check-timeout-sec", native_bench.build_command(smoke))
+
+    def test_vllm_local_tokenizer_compat_only_when_needed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model = Path(tmp)
+            compat = model / "tokenizer-compat"
+            compat.mkdir()
+            args = native_bench.parse_args(self.cli("vllm", "Decode", "--model", model.as_posix()))
+            command = native_bench.build_command(args)
+            help_text = " ".join(command) + " --tokenizer --ready-check-timeout-sec"
+            ready = ["--ready-check-timeout-sec", "0"]
+            with patch.object(native_bench, "client_help", return_value=help_text):
+                args.execute = True
+                self.assertEqual(native_bench.build_command(args), command + ready)
+                (compat / "tokenizer.json").touch()
+                self.assertEqual(native_bench.build_command(args), command + ["--tokenizer", compat.as_posix()] + ready)
+                args.tokenizer = "explicit"
+                self.assertEqual(native_bench.build_command(args), command + ["--tokenizer", "explicit"] + ready)
+                args.tokenizer = None
+                args.execute = False
+                self.assertEqual(native_bench.build_command(args), command)
+                (model / "tokenizer.json").touch()
+                args.execute = True
+                self.assertEqual(native_bench.build_command(args), command + ready)
 
     def test_null_context_must_match_the_target_model(self):
         cfg = dict(config("sglang", "Decode"), context_length=None)
@@ -267,6 +316,63 @@ class NativeTests(unittest.TestCase):
         events[1]["completion_tokens"] = 7
         with self.assertRaises(ValueError):
             fake_decode.native_row(result(), 10, 128, 8, 2, "Decode", events=events)
+
+    def test_vllm_acceptance_uses_counters_not_target_or_client_percentage(self):
+        raw = dict(result(), spec_decode_accepted_tokens=32, spec_decode_draft_tokens=60,
+                   spec_decode_num_drafts=20, spec_decode_acceptance_rate=66.67)
+        row = fake_decode.decode_row(raw, 10, 128, 8, 2)
+        self.assertEqual(row["acceptance"], "53.33% / 2.600")
+        self.assertEqual((row["spec_num_correct_drafts"], row["spec_num_proposed_drafts"],
+                          row["spec_verify_ct"]), (32, 60, 20))
+        for key, value in (("spec_decode_num_drafts", -1), ("spec_decode_accepted_tokens", 61),
+                           ("spec_decode_draft_tokens", 2.5)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                fake_decode.decode_row(dict(raw, **{key: value}), 10, 128, 8, 2)
+        raw.pop("spec_decode_num_drafts")
+        raw.pop("cache_report")
+        row = fake_decode.decode_row(raw, 10, 128, 8, 2)
+        self.assertNotIn("acceptance", row)
+        self.assertNotIn("input_new", row)
+        self.assertNotIn("cache_hit", row)
+
+    def test_vllm_decode_metrics_use_deltas_without_double_counting(self):
+        counters = native_bench.decode_counters
+        def sample(step):
+            raw = ["# HELP not part of output", "vllm:other_total 777"]
+            for rank in range(2):
+                for key, value in (("prompt_tokens", 640), ("generation_tokens", 40),
+                                   ("prompt_tokens_cached", 635), ("spec_decode_num_drafts", 10),
+                                   ("spec_decode_num_draft_tokens", 30), ("spec_decode_num_accepted_tokens", 16)):
+                    raw.append(f'vllm:{key}_total{{engine="{rank}"}} {step*value:.5e}')
+            with patch.object(counters, "urlopen", return_value=io.BytesIO("\n".join(raw).encode())):
+                return counters.snapshot("http://localhost")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "decode_metrics.json"
+            counts = dict(before=sample(10), after=sample(11))
+            self.assertNotIn("other", counts["before"])
+            out.write_text(json.dumps(counts))
+            raw = result()
+            raw.pop("cache_report")
+            counters.reconcile(out, raw, 1280, 80)
+            row = fake_decode.decode_row(raw, 10, 128, 8, 2)
+            self.assertEqual(row["acceptance"], "53.33% / 2.600")
+            self.assertEqual(row["input_new"], 1)
+            self.assertNotIn("cache_hit", row)
+            with self.assertRaisesRegex(ValueError, "formal token counts"):
+                counters.reconcile(out, raw, 1281, 80)
+            with self.assertRaisesRegex(ValueError, "disagree"):
+                counters.reconcile(out, dict(raw, total_cached_tokens=0), 1280, 80)
+            for name in ("prompt_tokens_cached", "spec_decode_num_accepted_tokens"):
+                partial = json.loads(json.dumps(counts))
+                for snapshot in partial.values():
+                    snapshot[name].pop('{engine="1"}')
+                out.write_text(json.dumps(partial))
+                with self.assertRaisesRegex(ValueError, "engine coverage"):
+                    counters.reconcile(out, {}, 1280, 80)
+            counts["after"] = sample(9)
+            out.write_text(json.dumps(counts))
+            with self.assertRaisesRegex(ValueError, "reset"):
+                counters.reconcile(out, raw, 1280, 80)
 
     def test_cache_evidence_and_smoke(self):
         raw = result("Prefill")
