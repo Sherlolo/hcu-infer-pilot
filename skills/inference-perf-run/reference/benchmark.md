@@ -24,22 +24,38 @@
 | IFB | `--stages IFB`。正常服务完整生成，记录 TTFT、TPOT 和整轮吞吐，端到端结果单列 IFB 摘要。 |
 | 在线首 token | `--stages Prefill`。默认 `first-token`，沿用普通服务，只生成 1 token，计入调度和排队。 |
 | 独立单 P | `--stages Prefill --prefill-mode dedicated`。SGLang 派生 `prefill` 服务，使用 `mooncake_tcp` 和独立 bootstrap 端口。客户端的 `--fake-prefill` 在这里模拟对端，P 仍执行真实输入处理。 |
-| 指定 Prefill 的 KV 缓存目标命中率 | 仅限 SGLang。指定 90% 时加 `--prefill-cache-hit-rate 0.90`，默认独立单 P。用户明确要求普通服务首 token 时才使用 `--prefill-mode first-token`。核对 `preview.prefill_method` 和实际服务角色。 |
-| 模拟单 D | `--stages Decode`。SGLang 服务使用 `decode` 和 `fake` KV 后端，客户端带 `--fake-prefill`。vLLM 服务须启用 `DecodeBenchConnector`。不填 P 吞吐和 TTFT，不据此判断真实生成质量或端到端性能。 |
+| 指定缓存目标 | Prefill 加 `--prefill-cache-hit-rate 0.90`，IFB 加 `--ifb-cache-hit-rate 0.90`。vLLM 使用普通服务。SGLang 受控 P 默认用独立 P，在线首 token 需显式指定。 |
+| 模拟单 D | `--stages Decode`。SGLang 服务使用 `decode` 和 `fake` KV 后端，客户端带 `--fake-prefill`。vLLM 服务须启用 `DecodeBenchConnector`。模拟 D 不参与 P 选档，TTFT 留空。仅用于评估生成阶段的性能。 |
 | SGLang 单 P 或单 D 需要 Mooncake | 确认插件要求 Mooncake 且镜像支持按请求模拟对端时，预览加 `--sglang-pd-backend mooncake`。保留原脚本的 DSPARK 等参数。原生压测须核对 `result.bootstrap.json`，指定命中率的单 P 核对每条请求的 `fake_peer` 和 `cached_tokens`。未通过核验时停止，保留日志。 |
 | SGLang 三阶段，含独立 P | `--stages IFB,Prefill,Decode --prefill-mode dedicated`。同一模型只交付一份 Excel。 |
 
 SGLang 自动派生独立 P 和模拟 D 时会移除 `--enable-gdn-ssm-replay`，保留原脚本并在报告中说明差异。可用 `--prefill-script`、`--decode-script` 指定同模型同框架的独立脚本，同时用 `--stages` 选中对应阶段。vLLM 不自动派生独立角色。只有普通服务时可测 IFB 和在线首 token，不得把两者当作独立 P、D。
 
-### Prefill 的 KV 缓存目标
+### IFB 与 Prefill 的缓存目标
 
-只有用户在对话中明确指定命中率时才传此参数。取值为大于等于 0、严格小于 1 的小数，90% 写成 `0.90`。未指定时沿用启动配置，省略该参数。用户只说“测 Prefill，KV 命中率 90%”时，必须显式传 `--stages Prefill`，不增加 IFB、Decode 或其他命中率对照。以下命令在本技能目录预览默认十档。
+只给用户明确指定的阶段传目标。两个参数相互独立，组合测试时也不影响 Decode。90% 可以写 `0.9` 或 `90`。取值范围为 [0, 1) 或 (1, 100)，每条输入至少留一个新 token。明确指定 0 时用独立随机 token ID，不预热。省略参数时沿用原生客户端，每档正式 P 和 IFB 重新取种，记录在 `case.json`，无需清空服务缓存。
+
+普通 vLLM 服务支持以下预览。第一条只测 IFB。第二条用普通服务测 IFB 和在线首 token。普通 SGLang 服务也可用相同参数。
+
+```bash
+python -B scripts/run_suite.py ./serve.sh --stages IFB --ifb-cache-hit-rate 0 --plan
+python -B scripts/run_suite.py ./serve.sh --stages IFB,Prefill --ifb-cache-hit-rate 0.50 --prefill-mode first-token --prefill-cache-hit-rate 90 --plan
+```
+
+- 对 vLLM 受控 P 及两个框架的受控 IFB，使用本地模型目录的 `tokenizer.json`（也支持 `tokenizer-compat/tokenizer.json`），通过原生流式接口直接发送 token ID。IFB 保持指定输出长度，P 输出 1 个 token。正式组每档保持 `5 × C` 个请求。
+- 正值场景每个副本串行预热两次，每次只生成 1 个 token。仅预热指定副本，正式组由服务调度。vLLM 使用 `X-data-parallel-rank` 并检查 `/metrics` 各 engine 输入增量，SGLang 多副本检查 `dp_rank`。漏预热、额外流量或计数缺失时停止该档。使用能看到所有副本的独占服务端点。
+- 核对 `warmup.json`、`result.json` 和 vLLM 的 `after.json`。预热、短请求与正式组计时和命中计数隔离。按实际计数报告命中率，KV 块对齐可能使实测与配置存在偏差。保持用户指定的输入长度，不调整目标来凑整数。
+- 不同目标分别使用新的结果目录，保留 `inputs.json`、`pool.json` 和每档请求摘要供离线复核。
+
+#### SGLang 受控 Prefill
+
+只要求 Prefill 时显式传 `--stages Prefill`。以下命令预览独立 P 的默认十档。
 
 ```bash
 python -B scripts/run_suite.py ./serve.sh --stages Prefill --prefill-mode dedicated --prefill-cache-hit-rate 0.90 --plan
 ```
 
-组合测试可将阶段改为 `--stages IFB,Prefill,Decode`，参数只影响 P。先核实预览中的阶段、`config.prefill_cache_hit_rate` 和启动命令。要求 Mooncake 的 HCU 服务显式加 `--sglang-pd-backend mooncake`。保留 MTP / DSPARK 配置。
+组合测试可将阶段改为 `--stages IFB,Prefill,Decode`，`--prefill-cache-hit-rate` 只影响 P。先核实预览中的阶段、`config.prefill_cache_hit_rate` 和启动命令。要求 Mooncake 的 HCU 服务显式加 `--sglang-pd-backend mooncake`。保留 MTP / DSPARK 配置。
 
 1. 工具按服务实际页大小分配各请求的前缀长度。目标针对每个并发档的输入 token 总数。若不能整除，按整页取最接近的可用值并报告实际比例与偏差。每条请求保留至少一个新 token。
 2. 仅使用原生请求。每档每个参与的 DP rank 先预热各个非零前缀，再换新尾部发送探针。部分版本对模拟 D 对端请求跳过前缀缓存写入。若探针计数与计划不符，保留该档 `warmup/` 和 `probe/` 响应并停止，不发该档正式请求。报告实际计数和服务角色。禁止复制或修改插件、替换模块、注入环境或清空服务缓存来凑目标。

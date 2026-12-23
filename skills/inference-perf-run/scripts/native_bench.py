@@ -118,6 +118,9 @@ def build_command(args):
                  "--random-input-len", str(args.input_len), "--random-output-len", str(args.output_len),
                  "--max-concurrency", str(args.concurrency), "--request-rate", "inf",
                  "--num-prompts", str(args.requests)])
+    if (args.framework == "vllm" and not args.smoke and args.kind != "Decode"
+            and help_text is not None and has_flag(help_text, "--ready-check-timeout-sec")):
+        opts.extend(["--ready-check-timeout-sec", "0"])
     if args.tokenizer:
         opts.extend(["--tokenizer", args.tokenizer])
     if help_text is not None:

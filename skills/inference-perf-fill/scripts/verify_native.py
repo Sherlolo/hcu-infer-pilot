@@ -114,6 +114,8 @@ def check_command(native, args, command, evidence):
             expected.remove("--flush-cache")
         if not args.allow_flush_cache and "--disable-flush-cache" in recorded:
             recorded.remove("--disable-flush-cache")
+    if (not sg and args.kind != "Decode" and recorded[-2:] == ["--ready-check-timeout-sec", "0"]):
+        recorded = recorded[:-2]
     if recorded != expected:
         raise ValueError("case.json argv 与计划的原生压测参数不符")
 
@@ -138,6 +140,31 @@ def verify_native(folder, row, config, settings):
     if backend is not None and dedicated:
         scripts.validate_pd_backend(info, kind, backend)
     rate = config.get("prefill_cache_hit_rate")
+    stream_rate = config.get("ifb_cache_hit_rate") if kind == "IFB" else (
+        rate if kind == "Prefill" and framework == "vllm" else None)
+    if stream_rate is not None:
+        if (PureWindowsPath(row["evidence"]).name != "result.json" or dedicated
+                or "prefill_cache_adapter" in config or "prefill_cache_adapter" in row):
+            raise ValueError("invalid controlled stream evidence or service role")
+        for axis in ("tp", "pp"):
+            if report["effective"].get(axis + "_size", info[axis]) != info[axis]:
+                raise ValueError("controlled service topology mismatch")
+        scripts_dir = Path(stage_tools.__file__).resolve().parent
+        sys.path.insert(0, str(scripts_dir))
+        try:
+            import cache_grid
+        finally:
+            sys.path.pop(0)
+        if Path(cache_grid.__file__).resolve().parent != scripts_dir:
+            raise ValueError("controlled stream module does not belong to this installation")
+        osl = settings["prefill_output_len"] if kind == "Prefill" else settings["output_len"]
+        computed = cache_grid.verify_case(folder, info, report, kind, settings["input_len"], osl, c, stream_rate)
+        actual = {k:v for k,v in row.items() if k not in ("note", "evidence")}
+        expected = {k:v for k,v in computed.items() if k not in ("note", "evidence")}
+        require_matches(actual, expected, "rows.jsonl")
+        if actual.keys() != expected.keys():
+            raise ValueError("unexpected controlled stream fields")
+        return
     if kind == "Prefill" and rate is not None:
         if "prefill_cache_adapter" in config or "prefill_cache_adapter" in row:
             raise ValueError("使用过修改版插件的历史结果不能作为原生 Prefill 成绩")
@@ -179,6 +206,8 @@ def verify_native(folder, row, config, settings):
         args_in.append("--prefill-mode=dedicated")
     elif info["role"] != ("IFB" if kind == "Prefill" else kind):
         raise ValueError("启动命令角色与测试阶段不一致")
+    if kind != "Decode" and type(case.get("seed")) is int:
+        args_in.extend(["--seed", str(case["seed"])])
     if argv[2] == "sglang.bench_serving":
         args_in.append("--legacy-sglang")
     if case.get("allow_flush_cache") is True:

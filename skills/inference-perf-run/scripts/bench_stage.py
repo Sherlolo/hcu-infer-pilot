@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 from pathlib import Path
 from service_script import parse_script, validate_pd_backend
 from service_probe import wait_ready, preflight, annotate, valid_probe, draft_label
@@ -36,19 +37,23 @@ def levels(value):
 
 def cache_hit_rate(value):
     rate=float(value)
+    if 1 < rate < 100:
+        rate /= 100
     if not 0 <= rate < 1:
-        raise argparse.ArgumentTypeError("--prefill-cache-hit-rate must be in [0, 1)")
+        raise argparse.ArgumentTypeError("use a fraction in [0, 1) or a percentage in (1, 100)")
     return rate
 
 
 def prefill_options(parser):
     parser.add_argument("--prefill-mode",choices=["first-token","dedicated"],
                         help="first-token uses a regular service for one output token. "
-                             "A cache hit target defaults to dedicated Prefill.")
+                             "SGLang controlled Prefill defaults to a dedicated P.")
     parser.add_argument("--sglang-pd-backend",choices=["mooncake"],
                         help="use Mooncake for dedicated SGLang P/D with a verified fake peer on every request")
     parser.add_argument("--prefill-cache-hit-rate",type=cache_hit_rate,
-                        help="target KV cache hit rate in [0, 1) for SGLang Prefill")
+                        help="Prefill-only cache target (e.g. 0, 0.90 or 90)")
+    parser.add_argument("--ifb-cache-hit-rate", type=cache_hit_rate,
+                        help="IFB-only cache target (e.g. 0, 0.90 or 90)")
 
 
 def allocation_info(path, required=0):
@@ -97,17 +102,23 @@ def allocation_dtype(path):
 
 def measure(script, folder, kind, concurrency, isl, osl, method=None,
             ready=1200, process=None, note="", flush=False, legacy=False,server_log=None,
-            maximum=None, checkpoint=None, prefill_cache_hit_rate=None, sglang_pd_backend=None):
+            maximum=None, checkpoint=None, prefill_cache_hit_rate=None, sglang_pd_backend=None, ifb_cache_hit_rate=None):
     policy=concurrency_search.policy(concurrency,maximum)
     info=parse_script(script)
-    controlled=prefill_cache_hit_rate is not None
+    if prefill_cache_hit_rate is not None and kind != "Prefill":
+        raise ValueError("--prefill-cache-hit-rate requires Prefill")
+    if ifb_cache_hit_rate is not None and kind != "IFB":
+        raise ValueError("--ifb-cache-hit-rate requires IFB")
+    target = ifb_cache_hit_rate if kind == "IFB" else prefill_cache_hit_rate
+    controlled = target is not None
+    sg_prefill = kind == "Prefill" and info["framework"] == "sglang"
     if method is None:
-        method="dedicated" if controlled or (kind=="Prefill" and sglang_pd_backend) else "first-token"
+        method = "dedicated" if sg_prefill and (controlled or sglang_pd_backend) else "first-token"
     if controlled:
-        if kind!="Prefill" or method not in ("dedicated","first-token") or info["framework"]!="sglang":
-            raise ValueError("--prefill-cache-hit-rate requires SGLang Prefill")
-        if flush or not 0 <= prefill_cache_hit_rate < 1:
-            raise ValueError("controlled Prefill requires a target in [0, 1) without cache flushing")
+        if not sg_prefill and method != "first-token":
+            raise ValueError("controlled vLLM Prefill and IFB require a regular service")
+        if flush or not 0 <= target < 1:
+            raise ValueError("controlled cache trials require a target in [0, 1) without flushing")
     base=url_for(info)
     if kind=="Prefill":
         osl=1
@@ -126,10 +137,14 @@ def measure(script, folder, kind, concurrency, isl, osl, method=None,
     save(folder/"effective.json",report)
     print("Preflight OK",report,flush=True)
     if controlled:
-        from controlled_prefill import run_grid
         timeout=int(os.environ.get("PERF_CASE_TIMEOUT","7200"))
-        run_grid(folder,info,report,base,isl,policy,prefill_cache_hit_rate,timeout,note,checkpoint,
-                 pd_backend=sglang_pd_backend)
+        if sg_prefill:
+            from controlled_prefill import run_grid
+            run_grid(folder,info,report,base,isl,policy,target,timeout,note,checkpoint,
+                     pd_backend=sglang_pd_backend)
+        else:
+            import cache_grid
+            cache_grid.run_grid(folder,info,report,base,kind,isl,osl,policy,target,timeout,note,checkpoint)
         return report
 
     def run(c,smoke=False):
@@ -140,6 +155,9 @@ def measure(script, folder, kind, concurrency, isl, osl, method=None,
               "--concurrency",str(c),"--out",str(case.resolve()),"--input-len",str(il),"--output-len",str(ol),"--execute"]
         if smoke:
             argv+=["--smoke"]
+        elif kind != "Decode":
+            # Keep native clients for untargeted runs, without replaying an old prompt.
+            argv+=["--seed", str(secrets.randbits(32))]
         if kind=="Prefill":
             argv+=["--prefill-mode",method]
         if sglang_pd_backend:
@@ -187,7 +205,8 @@ def main():
     a=p.parse_args()
     measure(a.script.read_text(encoding="utf-8-sig"),a.folder,a.stage,a.concurrency,a.input_len,a.output_len,
             a.prefill_mode,note=a.note,flush=a.allow_flush_cache,maximum=a.max_concurrency,
-            prefill_cache_hit_rate=a.prefill_cache_hit_rate,sglang_pd_backend=a.sglang_pd_backend)
+            prefill_cache_hit_rate=a.prefill_cache_hit_rate,sglang_pd_backend=a.sglang_pd_backend,
+            ifb_cache_hit_rate=a.ifb_cache_hit_rate)
 
 
 if __name__=="__main__":
